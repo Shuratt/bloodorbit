@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
-import { AIController } from './ai';
+import { AITurnController } from './ai';
 import {
   ArenaView,
   type ReachableTileInfo,
@@ -30,7 +30,32 @@ function bootstrap(): () => void {
   }
 
   const manager = new MatchManager();
-  const aiController = new AIController(380);
+  const unitVisuals = new Map<string, UnitVisualHandle>();
+  const animatingUnitIds = new Set<string>();
+
+  const waitForAnimationsIdle = (): Promise<void> => {
+    if (animatingUnitIds.size === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const startedAt = performance.now();
+      const check = () => {
+        if (
+          animatingUnitIds.size === 0 ||
+          manager.getState().phase !== 'AI_TURN' ||
+          performance.now() - startedAt > 4000
+        ) {
+          resolve();
+          return;
+        }
+        window.requestAnimationFrame(check);
+      };
+      window.requestAnimationFrame(check);
+    });
+  };
+
+  const aiController = new AITurnController({
+    stepDelayMs: 500,
+    waitForIdle: waitForAnimationsIdle,
+  });
 
   const sceneManager = new SceneManager({
     container: app,
@@ -52,9 +77,6 @@ function bootstrap(): () => void {
     AI: createFlagMesh('AI'),
   };
   entitiesGroup.add(flagVisuals.PLAYER.root, flagVisuals.AI.root);
-
-  const unitVisuals = new Map<string, UnitVisualHandle>();
-  const animatingUnitIds = new Set<string>();
 
   const raycaster = new RaycasterManager({
     camera: sceneManager.camera,
@@ -192,6 +214,16 @@ function bootstrap(): () => void {
         if (selected) {
           arenaView.setHighlights('ORIGIN', [selected.position]);
         }
+      }
+      return;
+    }
+
+    if (state.phase === 'AI_TURN') {
+      const selectedAi = state.selectedUnitId
+        ? getUnitById(state.units, state.selectedUnitId)
+        : null;
+      if (selectedAi && isUnitOnField(selectedAi)) {
+        arenaView.setHighlights('ATTACK', [selectedAi.position]);
       }
       return;
     }
@@ -355,7 +387,12 @@ function bootstrap(): () => void {
       const attackerVis = unitVisuals.get(ev.attackerId);
       const targetVis = unitVisuals.get(ev.targetId);
       const targetWorld = gridToWorld(ev.targetCoord, ev.targetElev, 0);
-      attackerVis?.playStrike(targetWorld);
+      if (attackerVis) {
+        animatingUnitIds.add(ev.attackerId);
+        attackerVis.playStrike(targetWorld, () => {
+          animatingUnitIds.delete(ev.attackerId);
+        });
+      }
 
       if (targetVis && ev.pushedTo && ev.pushedToElev !== undefined) {
         animatingUnitIds.add(ev.targetId);

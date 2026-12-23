@@ -28,9 +28,9 @@
 - [x] Reset round al punto segnato (punteggio < 2) e proclamazione vincitore al meglio dei 3 punti (`MATCH_OVER` con riavvio al Draft)
 
 ## Fase 5 — Intelligenza Artificiale (IA)
-- [ ] Draft automatico bilanciato entro 1000 Crediti e Deployment tattico difensivo/offensivo
-- [ ] Valutazione priorità CTF (intercettazione portatore, conquista bandiera, copertura)
-- [ ] Selezione ottimale di movimenti, uso zone speciali, Knockdown e abilità per unità
+- [x] Draft automatico bilanciato entro 1000 Crediti (`src/ai/AIDrafter.ts`) e Deployment tattico difensivo/offensivo (`src/ai/AIDeployer.ts`)
+- [x] Valutazione priorità CTF (intercettazione portatore, conquista bandiera, copertura, passaggi) in `src/ai/AITurnController.ts`
+- [x] Selezione ottimale con Utility Scoring di movimenti 3D, zone speciali, Knockdown, spinte da dislivelli/Plasma e abilità di classe con animazioni leggibili (~500ms)
 
 ## Fase 6 — HUD, Feedback Visivo & Polish
 - [ ] Interfaccia Draft, indicatore turno IGOUGO, punteggio e log tattico

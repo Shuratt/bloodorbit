@@ -234,7 +234,11 @@ export class MatchHud {
     const selectedUnit = state.units.find((u) => u.id === state.selectedUnitId) ?? null;
     const selectedPanel = selectedUnit
       ? this.renderSelectedUnitControls(selectedUnit, isPlayerTurn)
-      : `<div class="hud-help">Seleziona un atleta alleato per muoverti o eseguire un’azione.</div>`;
+      : `<div class="hud-help">${
+          state.phase === 'AI_TURN'
+            ? 'L’IA sta pianificando la prossima attivazione tattica...'
+            : 'Seleziona un atleta alleato per muoverti o eseguire un’azione.'
+        }</div>`;
 
     return `
       <section class="hud-panel">
@@ -354,7 +358,11 @@ export class MatchHud {
           <div class="hud-help">${modeHintMap[commandMode]}</div>
           ${extraAbilitySubcontrols}
         `
-            : `<p class="hud-help">${escapeHtml(def.passive.name)}: ${escapeHtml(def.passive.description)}</p>`
+            : `<div class="hud-help">${
+                !isOwn && this.manager.getState().phase === 'AI_TURN'
+                  ? '<span class="core-hud__badge badge--danger">IA In Attivazione</span> '
+                  : ''
+              }${escapeHtml(def.passive.name)}: ${escapeHtml(def.passive.description)}</div>`
         }
       </div>
     `;
