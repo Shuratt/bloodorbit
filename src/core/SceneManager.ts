@@ -1,0 +1,311 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+
+export interface SceneManagerOptions {
+  container: HTMLElement;
+  /** Punto focale iniziale della vista tattica (default: origine). */
+  defaultTarget?: THREE.Vector3;
+  /** Posizione iniziale della camera tattica. */
+  defaultCameraPosition?: THREE.Vector3;
+  /** Limiti orizzontali per il pan della camera sul piano XZ. */
+  panBounds?: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  };
+}
+
+export type FrameUpdateCallback = (deltaSeconds: number, elapsedSeconds: number) => void;
+
+interface CameraTransition {
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  startTarget: THREE.Vector3;
+  endTarget: THREE.Vector3;
+  elapsed: number;
+  duration: number;
+}
+
+/**
+ * Motore 3D principale di BloodOrbit.
+ * Gestisce WebGLRenderer con ombre PCFSoftShadowMap, illuminazione cyber-arena,
+ * fog atmosferica, OrbitControls vincolati e loop di rendering.
+ */
+export class SceneManager {
+  public readonly scene: THREE.Scene;
+  public readonly camera: THREE.PerspectiveCamera;
+  public readonly renderer: THREE.WebGLRenderer;
+  public readonly controls: OrbitControls;
+
+  private readonly container: HTMLElement;
+  private readonly defaultTarget: THREE.Vector3;
+  private readonly defaultCameraPosition: THREE.Vector3;
+  private readonly panBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  private readonly clock = new THREE.Clock();
+  private readonly updateCallbacks = new Set<FrameUpdateCallback>();
+
+  private animationFrameId: number | null = null;
+  private transition: CameraTransition | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private disposed = false;
+
+  constructor(options: SceneManagerOptions) {
+    this.container = options.container;
+    this.defaultTarget = (options.defaultTarget ?? new THREE.Vector3(0, 0, 0)).clone();
+    this.defaultCameraPosition = (
+      options.defaultCameraPosition ?? new THREE.Vector3(0, 14.5, 15.5)
+    ).clone();
+    this.panBounds = options.panBounds ?? {
+      minX: -9,
+      maxX: 9,
+      minZ: -6,
+      maxZ: 6,
+    };
+
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x060913);
+    this.scene.fog = new THREE.FogExp2(0x060913, 0.017);
+
+    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 180);
+    this.camera.position.copy(this.defaultCameraPosition);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.container.appendChild(this.renderer.domElement);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.configureControls();
+    this.setupLighting();
+    this.bindEvents();
+  }
+
+  private configureControls(): void {
+    this.controls.target.copy(this.defaultTarget);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+
+    // Rotazione completa 360 gradi attorno all'arena
+    this.controls.minAzimuthAngle = -Infinity;
+    this.controls.maxAzimuthAngle = Infinity;
+
+    // Limiti zoom e angolo polare per impedire di scendere sotto il campo
+    this.controls.minDistance = 7.5;
+    this.controls.maxDistance = 34;
+    this.controls.minPolarAngle = THREE.MathUtils.degToRad(16);
+    this.controls.maxPolarAngle = THREE.MathUtils.degToRad(76);
+
+    // Pan strettamente orizzontale sul piano di gioco
+    this.controls.enablePan = true;
+    this.controls.screenSpacePanning = false;
+    this.controls.panSpeed = 0.85;
+    this.controls.rotateSpeed = 0.75;
+    this.controls.zoomSpeed = 0.95;
+
+    this.controls.update();
+  }
+
+  private setupLighting(): void {
+    // Luce ambientale emisferica per mantenere leggibile la griglia nelle ombre
+    const hemiLight = new THREE.HemisphereLight(0x88ccff, 0x180e24, 0.55);
+    this.scene.add(hemiLight);
+
+    // Luce principale da stadio (ombra morbida)
+    const stadiumKey = new THREE.DirectionalLight(0xf3f7ff, 2.2);
+    stadiumKey.position.set(8, 18, 10);
+    stadiumKey.castShadow = true;
+    stadiumKey.shadow.mapSize.set(2048, 2048);
+    stadiumKey.shadow.camera.near = 2;
+    stadiumKey.shadow.camera.far = 48;
+    stadiumKey.shadow.camera.left = -13;
+    stadiumKey.shadow.camera.right = 13;
+    stadiumKey.shadow.camera.top = 11;
+    stadiumKey.shadow.camera.bottom = -11;
+    stadiumKey.shadow.bias = -0.0004;
+    stadiumKey.shadow.normalBias = 0.025;
+    this.scene.add(stadiumKey);
+
+    // Luce secondaria da stadio sul lato opposto per staccare i volumi
+    const stadiumFill = new THREE.DirectionalLight(0x9bb8ff, 0.75);
+    stadiumFill.position.set(-10, 12, -10);
+    this.scene.add(stadiumFill);
+
+    // Accenti neon Ciano (metà campo PLAYER) e Cremisi (metà campo AI)
+    const cyanAccent = new THREE.PointLight(0x00f0ff, 34, 26, 1.45);
+    cyanAccent.position.set(-9.5, 5.5, 0);
+    this.scene.add(cyanAccent);
+
+    const crimsonAccent = new THREE.PointLight(0xff1744, 34, 26, 1.45);
+    crimsonAccent.position.set(9.5, 5.5, 0);
+    this.scene.add(crimsonAccent);
+
+    // Sottile luce zenitale neutra sul centro campo per la zona bandiera
+    const centerSpot = new THREE.SpotLight(0xffffff, 24, 28, Math.PI / 5, 0.55, 1.4);
+    centerSpot.position.set(0, 14, 0);
+    centerSpot.target.position.set(0, 0, 0);
+    this.scene.add(centerSpot);
+    this.scene.add(centerSpot.target);
+  }
+
+  private bindEvents(): void {
+    this.controls.addEventListener('start', this.handleControlsStart);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('resize', this.handleResize);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.container);
+    }
+  }
+
+  private readonly handleControlsStart = (): void => {
+    // Interrompe l'eventuale animazione di reset se l'utente riprende il controllo
+    this.transition = null;
+  };
+
+  private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+
+    if (event.key === 'c' || event.key === 'C') {
+      this.resetCamera();
+    }
+  };
+
+  private readonly handleResize = (): void => {
+    if (this.disposed) return;
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  };
+
+  /**
+   * Ripristina con animazione fluida la camera alla vista tattica predefinita.
+   */
+  public resetCamera(duration = 0.42): void {
+    this.transition = {
+      startPos: this.camera.position.clone(),
+      endPos: this.defaultCameraPosition.clone(),
+      startTarget: this.controls.target.clone(),
+      endTarget: this.defaultTarget.clone(),
+      elapsed: 0,
+      duration: Math.max(duration, 0.01),
+    };
+  }
+
+  public onUpdate(callback: FrameUpdateCallback): () => void {
+    this.updateCallbacks.add(callback);
+    return () => {
+      this.updateCallbacks.delete(callback);
+    };
+  }
+
+  public start(): void {
+    if (this.animationFrameId !== null || this.disposed) return;
+    this.clock.start();
+    const tick = () => {
+      if (this.disposed) return;
+      this.animationFrameId = requestAnimationFrame(tick);
+
+      const delta = Math.min(this.clock.getDelta(), 0.1);
+      const elapsed = this.clock.elapsedTime;
+
+      this.updateCameraTransition(delta);
+      this.controls.update();
+      this.clampPanTarget();
+
+      for (const callback of this.updateCallbacks) {
+        callback(delta, elapsed);
+      }
+
+      this.renderer.render(this.scene, this.camera);
+    };
+    tick();
+  }
+
+  public stop(): void {
+    if (this.animationFrameId !== null) {
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = null;
+    }
+  }
+
+  private updateCameraTransition(delta: number): void {
+    if (!this.transition) return;
+
+    this.transition.elapsed += delta;
+    const rawT = Math.min(this.transition.elapsed / this.transition.duration, 1);
+    // Smoothstep cubico in uscita per atterraggio morbido
+    const easedT = 1 - Math.pow(1 - rawT, 3);
+
+    this.camera.position.lerpVectors(this.transition.startPos, this.transition.endPos, easedT);
+    this.controls.target.lerpVectors(
+      this.transition.startTarget,
+      this.transition.endTarget,
+      easedT,
+    );
+
+    if (rawT >= 1) {
+      this.transition = null;
+    }
+  }
+
+  private clampPanTarget(): void {
+    const prevX = this.controls.target.x;
+    const prevZ = this.controls.target.z;
+
+    const clampedX = THREE.MathUtils.clamp(prevX, this.panBounds.minX, this.panBounds.maxX);
+    const clampedZ = THREE.MathUtils.clamp(prevZ, this.panBounds.minZ, this.panBounds.maxZ);
+
+    const deltaX = clampedX - prevX;
+    const deltaZ = clampedZ - prevZ;
+
+    if (deltaX !== 0 || deltaZ !== 0) {
+      this.controls.target.x = clampedX;
+      this.controls.target.z = clampedZ;
+      this.camera.position.x += deltaX;
+      this.camera.position.z += deltaZ;
+    }
+    this.controls.target.y = this.defaultTarget.y;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stop();
+
+    this.controls.removeEventListener('start', this.handleControlsStart);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('resize', this.handleResize);
+    this.resizeObserver?.disconnect();
+
+    this.updateCallbacks.clear();
+    this.controls.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

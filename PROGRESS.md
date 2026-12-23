@@ -1,0 +1,38 @@
+# BloodOrbit — Roadmap & Stato Avanzamento (`PROGRESS.md`)
+
+## Fase 1 — Core & Fondamenta 3D
+- [x] Setup directory `~/Projects/bloodorbit`, verifica/sincronizzazione Git su `main`
+- [x] Inizializzazione progetto Vite + TypeScript + Three.js (`three`, `@types/three`) e `.gitignore`
+- [x] Creazione documentazione ancora (`SPEC.md` e `PROGRESS.md`)
+- [x] Definizione contratti TypeScript condivisi in `src/types/game.ts`
+- [x] Implementazione `SceneManager` (luci da stadio, accenti neon Ciano/Cremisi, ombre `PCFSoftShadowMap`, fog, `OrbitControls` fluidi + tasto `C`)
+- [x] Implementazione `RaycasterManager` con test interattivo su piano 3D e verifica `npm run build`
+
+## Fase 2 — Board 16×10, Verticalità & Pathfinding
+- [ ] Generazione mappa 16×10 con livelli di elevazione `0..3` e blocchi pilastro
+- [ ] Rendering 3D modulare di tile, bordi neon, endzone e 5 Zone Speciali (`Roller-Boost Pad`, `Warp Conduit`, `Jump Pad`, `Plasma Hazard`, `Arcane Nano-Node`)
+- [ ] Pathfinding tattico (BFS/A*) con vincoli di salto/dislivello, pilastri e costi Tackle Zone
+- [ ] Evidenziazione interattiva su griglia (hover, range movimento, anteprima percorso e bersagli)
+
+## Fase 3 — Classi, Regole Sportive & Combattimento
+- [ ] Catalogo completo delle 6 Classi (`Cyber-Orc Enforcer`, `Neon-Elf Striker`, `Technomancer Weaver`, `Chrome-Dwarf Warden`, `Valkyrie Jet-Blitzer`, `Synth-Goblin Quarterback`)
+- [ ] Meccaniche Blood Bowl: Tackle Zones, calcolo Dodge %, Knockdown, armatura e KO timer
+- [ ] Sistema abilità attive con cooldown e risoluzione effetti su verticalità/spostamento
+- [ ] Regole Cattura la Bandiera: raccolta, drop su Knockdown, passaggio e segnatura
+
+## Fase 4 — Loop Partita, Draft & Deployment
+- [ ] State machine completa (`DRAFT` -> `DEPLOYMENT` -> `PLAYER_TURN`/`AI_TURN` -> `ROUND_END` -> `MATCH_OVER`)
+- [ ] Sistema Draft: budget 1000 Crediti, vincolo 4–6 atleti, validazione roster
+- [ ] Fase Deployment nella metà campo proprietaria e transizione a IGOUGO
+- [ ] Reset round al punto segnato (punteggio < 2) e proclamazione vincitore al meglio dei 3 punti
+
+## Fase 5 — Intelligenza Artificiale (IA)
+- [ ] Draft automatico bilanciato entro 1000 Crediti e Deployment tattico difensivo/offensivo
+- [ ] Valutazione priorità CTF (intercettazione portatore, conquista bandiera, copertura)
+- [ ] Selezione ottimale di movimenti, uso zone speciali, Knockdown e abilità per unità
+
+## Fase 6 — HUD, Feedback Visivo & Polish
+- [ ] Interfaccia Draft, indicatore turno IGOUGO, punteggio e log tattico
+- [ ] Barra abilità stile Duelyst e Scheda Atleta dettagliata stile Blood Bowl
+- [ ] Feedback visivi 3D (animazioni movimento/placcaggio, indicatori bandiera, particelle zone speciali, indicatori Dodge %)
+- [ ] Rifinitura UX, bilanciamento finale e test end-to-end
