@@ -43,6 +43,7 @@ import {
   tickTeamTurnStart,
 } from '../rules';
 import type {
+  ClassId,
   ElevationLevel,
   FlagState,
   GridCoord,
@@ -88,6 +89,31 @@ export type MatchAnimationEvent =
       pushedToElev?: ElevationLevel;
     }
   | { type: 'BOARD_CHANGED' }
+  | {
+      type: 'ABILITY_CAST';
+      casterId: string;
+      classId: ClassId;
+      from: GridCoord;
+      fromElev: ElevationLevel;
+      to: GridCoord;
+      toElev: ElevationLevel;
+    }
+  | {
+      type: 'FLAG_PICKED_UP';
+      unitId: string;
+      coord: GridCoord;
+      elev: ElevationLevel;
+      team: TeamId;
+    }
+  | {
+      type: 'FLAG_PASSED';
+      from: GridCoord;
+      fromElev: ElevationLevel;
+      to: GridCoord;
+      toElev: ElevationLevel;
+      caught: boolean;
+      team: TeamId;
+    }
   | {
       type: 'ROUND_SCORED';
       team: TeamId;
@@ -695,6 +721,16 @@ export class MatchManager implements AITurnDriver {
       });
     }
 
+    if (result.pickedUpFlag) {
+      this.emitAnim({
+        type: 'FLAG_PICKED_UP',
+        unitId: unit.id,
+        coord: { ...unit.position },
+        elev: unit.elevation,
+        team: unit.team,
+      });
+    }
+
     if (result.scoredPointByTeam) {
       this.handlePointScored(result.scoredPointByTeam);
       return true;
@@ -840,6 +876,19 @@ export class MatchManager implements AITurnDriver {
       this.emitAnim({ type: 'BOARD_CHANGED' });
     }
 
+    const castTargetCoord =
+      options.targetCoord ?? preTargetPos ?? { ...caster.position };
+    const castTargetTile = getTile(this.state.board, castTargetCoord);
+    this.emitAnim({
+      type: 'ABILITY_CAST',
+      casterId: caster.id,
+      classId: caster.classId,
+      from: preCasterPos,
+      fromElev: preCasterElev,
+      to: castTargetCoord,
+      toElev: castTargetTile?.elevation ?? preTargetElev ?? caster.elevation,
+    });
+
     if (
       caster.position.x !== preCasterPos.x ||
       caster.position.z !== preCasterPos.z
@@ -898,6 +947,11 @@ export class MatchManager implements AITurnDriver {
       return false;
     }
 
+    const prePasserPos = { ...passer.position };
+    const prePasserElev = passer.elevation;
+    const preReceiverPos = { ...receiver.position };
+    const preReceiverElev = receiver.elevation;
+
     const res = executeFlagPass(
       this.state.board,
       this.state.units,
@@ -916,6 +970,16 @@ export class MatchManager implements AITurnDriver {
     for (const msg of res.logMessages) {
       this.pushLog(msg);
     }
+
+    this.emitAnim({
+      type: 'FLAG_PASSED',
+      from: prePasserPos,
+      fromElev: prePasserElev,
+      to: preReceiverPos,
+      toElev: preReceiverElev,
+      caught: receiver.hasFlag,
+      team: passer.team,
+    });
 
     this.emitAnim({
       type: 'UNIT_STRUCK',

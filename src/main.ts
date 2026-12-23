@@ -10,18 +10,19 @@ import {
   getTile,
   gridToWorld,
 } from './board';
-import { RaycasterManager, SceneManager } from './core';
+import { RaycasterManager, SceneManager, VfxManager } from './core';
 import {
   type FlagVisualHandle,
   type UnitActionStatus,
   type UnitVisualHandle,
   createFlagMesh,
   createUnitMesh,
+  getClassDefinition,
 } from './entities';
 import { getUnitAt, getUnitById, isUnitOnField } from './rules';
 import { type MatchAnimationEvent, MatchManager } from './state';
 import type { GridCoord, TeamId } from './types/game';
-import { DraftOverlay, MatchHud } from './ui';
+import { DraftOverlay, MatchHud, WorldOverlays } from './ui';
 
 function bootstrap(): () => void {
   const app = document.getElementById('app');
@@ -72,6 +73,9 @@ function bootstrap(): () => void {
   entitiesGroup.name = 'match-entities';
   sceneManager.scene.add(entitiesGroup);
 
+  const vfxManager = new VfxManager();
+  sceneManager.scene.add(vfxManager.root);
+
   const flagVisuals: Record<TeamId, FlagVisualHandle> = {
     PLAYER: createFlagMesh('PLAYER'),
     AI: createFlagMesh('AI'),
@@ -84,6 +88,7 @@ function bootstrap(): () => void {
   });
 
   const draftOverlay = new DraftOverlay(app, manager);
+  const worldOverlays = new WorldOverlays(app, manager, sceneManager.camera);
   const matchHud = new MatchHud(app, manager, {
     onToggleGrid: () => arenaView.toggleGrid(),
     onResetCamera: () => sceneManager.resetCamera(),
@@ -298,6 +303,7 @@ function bootstrap(): () => void {
     const state = manager.getState();
     if (state.phase !== 'PLAYER_TURN' || !hoveredCoord) {
       arenaView.setPathPreview(null, null);
+      worldOverlays.setHoveredInfo(hoveredCoord, null, null);
       return;
     }
 
@@ -306,18 +312,21 @@ function bootstrap(): () => void {
       : null;
     if (!selected || selected.team !== 'PLAYER' || !manager.canUnitMove(selected.id)) {
       arenaView.setPathPreview(null, null);
+      worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
       return;
     }
 
     const mode = manager.getCommandMode();
     if (mode !== 'MOVE' && mode !== 'DEFAULT') {
       arenaView.setPathPreview(null, null);
+      worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
       return;
     }
 
     const info = reachableMap.get(coordKey(hoveredCoord));
     if (!info) {
       arenaView.setPathPreview(null, null);
+      worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
       return;
     }
 
@@ -326,7 +335,9 @@ function bootstrap(): () => void {
     const pathRes = findPath(state.board, selected.position, hoveredCoord, availMov, {
       rollerBoostUsed: runtime.rollerBoostUsed,
     });
-    arenaView.setPathPreview(selected.position, pathRes?.path ?? info.path);
+    const steps = pathRes?.path ?? info.path;
+    arenaView.setPathPreview(selected.position, steps);
+    worldOverlays.setHoveredInfo(hoveredCoord, steps, selected);
   };
 
   const handleStateChanged = (): void => {
@@ -350,6 +361,10 @@ function bootstrap(): () => void {
 
   const handleAnimationEvent = (ev: MatchAnimationEvent): void => {
     if (ev.type === 'BOARD_CHANGED') {
+      const phase = manager.getState().phase;
+      if (phase === 'DRAFT' || phase === 'DEPLOYMENT') {
+        vfxManager.clear();
+      }
       arenaView.refreshBoard(manager.getState().board);
       syncUnitVisuals();
       syncFlagVisuals();
@@ -360,6 +375,20 @@ function bootstrap(): () => void {
     if (ev.type === 'UNIT_MOVED') {
       const visual = unitVisuals.get(ev.unitId);
       if (!visual) return;
+
+      for (const step of ev.steps) {
+        const pos = gridToWorld(step.coord, step.elevation, 0);
+        if (step.moveKind === 'WARP_CONDUIT') {
+          vfxManager.playWarp(pos, 0xb84dff);
+        } else if (step.moveKind === 'JUMP_PAD') {
+          vfxManager.playZoneTrigger(pos, 0x00ffa3);
+        } else if (step.specialZoneTriggered === 'PLASMA_HAZARD') {
+          vfxManager.playZoneTrigger(pos, 0xff4d00);
+        } else if (step.specialZoneTriggered === 'ROLLER_BOOST') {
+          vfxManager.playZoneTrigger(pos, 0x00f0ff);
+        }
+      }
+
       animatingUnitIds.add(ev.unitId);
       visual.playMovePath(ev.from, ev.fromElev, ev.steps, () => {
         animatingUnitIds.delete(ev.unitId);
@@ -383,10 +412,50 @@ function bootstrap(): () => void {
       return;
     }
 
+    if (ev.type === 'ABILITY_CAST') {
+      const accent = getClassDefinition(ev.classId).accentColorHex;
+      const fromWorld = gridToWorld(ev.from, ev.fromElev, 0);
+      const toWorld = gridToWorld(ev.to, ev.toElev, 0);
+      if (ev.classId === 'NEON_ELF_STRIKER') {
+        vfxManager.playWarp(fromWorld, accent);
+        vfxManager.playWarp(toWorld, accent);
+      } else {
+        vfxManager.playAbility(fromWorld, accent);
+        if (ev.to.x !== ev.from.x || ev.to.z !== ev.from.z) {
+          vfxManager.playAbility(toWorld, accent);
+        }
+      }
+      return;
+    }
+
+    if (ev.type === 'FLAG_PICKED_UP') {
+      const world = gridToWorld(ev.coord, ev.elev, 0);
+      vfxManager.playFlagCapture(world, ev.team === 'PLAYER' ? 0x00f0ff : 0xff1744);
+      return;
+    }
+
+    if (ev.type === 'FLAG_PASSED') {
+      const fromWorld = gridToWorld(ev.from, ev.fromElev, 0);
+      const toWorld = gridToWorld(ev.to, ev.toElev, 0);
+      vfxManager.playAbility(fromWorld, 0xffd54f);
+      vfxManager.playFlagCapture(toWorld, ev.caught ? 0xffd54f : 0xff9100);
+      return;
+    }
+
+    if (ev.type === 'ROUND_SCORED') {
+      const base = manager.getState().flags[ev.team].homePosition;
+      const tile = getTile(manager.getState().board, base);
+      const world = gridToWorld(base, tile?.elevation ?? 0, 0);
+      vfxManager.playFlagCapture(world, ev.team === 'PLAYER' ? 0x00f0ff : 0xff1744);
+      return;
+    }
+
     if (ev.type === 'UNIT_STRUCK') {
       const attackerVis = unitVisuals.get(ev.attackerId);
       const targetVis = unitVisuals.get(ev.targetId);
       const targetWorld = gridToWorld(ev.targetCoord, ev.targetElev, 0);
+      vfxManager.playImpact(targetWorld, 0xff4d00);
+
       if (attackerVis) {
         animatingUnitIds.add(ev.attackerId);
         attackerVis.playStrike(targetWorld, () => {
@@ -537,7 +606,15 @@ function bootstrap(): () => void {
     }
 
     const state = manager.getState();
-    if (state.phase !== 'PLAYER_TURN' || !state.selectedUnitId) return;
+    if (state.phase !== 'PLAYER_TURN') return;
+
+    if (event.code === 'Space' || event.key === ' ') {
+      event.preventDefault();
+      manager.endActiveTurn();
+      return;
+    }
+
+    if (!state.selectedUnitId) return;
     const selected = getUnitById(state.units, state.selectedUnitId);
     if (!selected || selected.team !== 'PLAYER') return;
 
@@ -545,23 +622,29 @@ function bootstrap(): () => void {
       manager.setCommandMode('MOVE');
     } else if (event.key === '2' && manager.canUnitAct(selected.id)) {
       manager.setCommandMode('BLOCK');
-    } else if (event.key === '3' && manager.canUnitAct(selected.id)) {
-      manager.setCommandMode('ABILITY');
-    } else if (event.key === '4' && manager.canUnitAct(selected.id) && selected.hasFlag) {
+    } else if (event.key === '3' && manager.canUnitAct(selected.id) && selected.hasFlag) {
       manager.setCommandMode('PASS');
-    } else if (event.key === '5' && manager.canUnitAct(selected.id)) {
-      manager.sprintUnit(selected.id);
+    } else if (event.key === '4' && manager.canUnitAct(selected.id)) {
+      manager.setCommandMode('ABILITY');
+    } else if (event.key === '5') {
+      if (selected.isKnockedDown && !selected.hasMoved) {
+        manager.standUp(selected.id);
+      } else if (!manager.isUnitTurnDone(selected)) {
+        manager.finishUnitActivation(selected.id);
+      }
     }
   };
   window.addEventListener('keydown', handleHotkeys);
 
   const unsubUpdate = sceneManager.onUpdate((dt, elapsed) => {
     arenaView.update(elapsed);
+    vfxManager.update(dt);
     flagVisuals.PLAYER.update(elapsed);
     flagVisuals.AI.update(elapsed);
     for (const uv of unitVisuals.values()) {
       uv.update(dt, elapsed);
     }
+    worldOverlays.update(unitVisuals);
   });
 
   matchHud.setGridVisible(arenaView.isGridVisible());
@@ -582,6 +665,8 @@ function bootstrap(): () => void {
     }
     flagVisuals.PLAYER.dispose();
     flagVisuals.AI.dispose();
+    vfxManager.dispose();
+    worldOverlays.dispose();
     draftOverlay.dispose();
     matchHud.dispose();
     raycaster.dispose();

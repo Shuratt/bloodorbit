@@ -37,8 +37,8 @@ const HIGHLIGHT_STYLES: Record<
 > = {
   MOVE: { color: ARENA_COLORS.playerNeon, opacity: 0.34, yLift: 0.015 },
   MOVE_FALL: { color: ARENA_COLORS.amberWarn, opacity: 0.42, yLift: 0.016 },
-  ATTACK: { color: ARENA_COLORS.aiNeon, opacity: 0.42, yLift: 0.018 },
-  PASS: { color: ARENA_COLORS.emeraldNeon, opacity: 0.38, yLift: 0.017 },
+  ATTACK: { color: ARENA_COLORS.aiNeon, opacity: 0.44, yLift: 0.018 },
+  PASS: { color: 0xffd54f, opacity: 0.46, yLift: 0.019 },
   DEPLOY: { color: 0x4b93ff, opacity: 0.34, yLift: 0.014 },
   JUMP: { color: ARENA_COLORS.emeraldNeon, opacity: 0.44, yLift: 0.017 },
   WARP: { color: ARENA_COLORS.arcaneViolet, opacity: 0.44, yLift: 0.017 },
@@ -317,14 +317,28 @@ export class ArenaView {
               : ARENA_COLORS.playerNeon;
 
       const nodeGeo = new THREE.SphereGeometry(
-        i === steps.length - 1 ? 0.11 : 0.065,
-        12,
-        12,
+        i === steps.length - 1 ? 0.08 : 0.06,
+        10,
+        10,
       );
       const nodeMat = new THREE.MeshBasicMaterial({ color: nodeColor });
       const node = new THREE.Mesh(nodeGeo, nodeMat);
       node.position.copy(p);
       this.pathPreviewGroup.add(node);
+
+      if (i === steps.length - 1) {
+        const prevPoint = points[points.length - 1]!;
+        const dir = p.clone().sub(prevPoint);
+        if (dir.lengthSq() > 1e-5) {
+          dir.normalize();
+          const arrowGeo = new THREE.ConeGeometry(0.13, 0.28, 12);
+          const arrowMat = new THREE.MeshBasicMaterial({ color: nodeColor });
+          const arrow = new THREE.Mesh(arrowGeo, arrowMat);
+          arrow.position.copy(p).addScaledVector(dir, 0.1);
+          arrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+          this.pathPreviewGroup.add(arrow);
+        }
+      }
 
       points.push(p);
       prevElev = step.elevation;

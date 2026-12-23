@@ -33,7 +33,7 @@
 - [x] Selezione ottimale con Utility Scoring di movimenti 3D, zone speciali, Knockdown, spinte da dislivelli/Plasma e abilità di classe con animazioni leggibili (~500ms)
 
 ## Fase 6 — HUD, Feedback Visivo & Polish
-- [ ] Interfaccia Draft, indicatore turno IGOUGO, punteggio e log tattico
-- [ ] Barra abilità stile Duelyst e Scheda Atleta dettagliata stile Blood Bowl
-- [ ] Feedback visivi 3D (animazioni movimento/placcaggio, indicatori bandiera, particelle zone speciali, indicatori Dodge %)
-- [ ] Rifinitura UX, bilanciamento finale e test end-to-end
+- [x] Interfaccia Draft, indicatore turno IGOUGO, punteggio Best of 3, stato Bandiere in tempo reale e log tattico categorizzato
+- [x] Barra abilità stile Duelyst (scorciatoie `1-5`, tooltip e cooldown) e Scheda Atleta dettagliata stile Blood Bowl (ritratto SVG, HP, `MOV/FOR/AGI/ARM`, tooltip Passiva)
+- [x] Feedback visivi 3D: indicatori HP/attivazione proiettati, freccia/tracciato 3D con badge `Dodge %`/dislivello/caduta e VFX particellari (`VfxManager`)
+- [x] Rifinitura UX, audit anti-leak Three.js, `README.md` completo e verifica `npm run build`
