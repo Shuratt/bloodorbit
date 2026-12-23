@@ -16,20 +16,30 @@ import type { ReachableTileInfo } from '../board';
 import {
   type AbilityExecutionOptions,
   MAX_MAG_CANNON_PASS_RANGE,
+  areAdjacent,
   buildOccupiedCoordsSet,
   chebyshevDistance,
+  computeUnitTurnMovBudget,
   evaluateFlagPass,
   evaluatePathDodgeProfile,
+  getDecoyAt,
+  getEffectiveArm,
+  getEffectiveFor,
+  getThreateningDecoys,
   getThreateningEnemies,
+  getUnitAbilityId,
   getUnitAt,
+  hasPassive,
   isUnitActive,
   isUnitOnField,
   previewBlock,
   sameCoord,
 } from '../rules';
 import type {
+  FlagState,
   GridCoord,
   MatchState,
+  MirageDecoy,
   TileData,
   UnitInstance,
 } from '../types/game';
@@ -122,6 +132,7 @@ function hasClearStraightPath(
   units: ReadonlyArray<UnitInstance>,
   from: GridCoord,
   to: GridCoord,
+  decoys: ReadonlyArray<MirageDecoy> = [],
 ): boolean {
   const dx = Math.sign(to.x - from.x);
   const dz = Math.sign(to.z - from.z);
@@ -131,6 +142,7 @@ function hasClearStraightPath(
     const tile = getTile(board, mid);
     if (!tile || tile.hasPillar) return false;
     if (getUnitAt(units, mid)) return false;
+    if (getDecoyAt(decoys, mid)) return false;
   }
   return true;
 }
@@ -375,10 +387,12 @@ function simulatePushOutcome(
   defender: UnitInstance,
   stepsCount: number,
   attackerEffectiveFor: number,
+  decoys: ReadonlyArray<MirageDecoy> = [],
+  flags?: Record<'PLAYER' | 'AI', FlagState>,
 ): PushAnalysis {
   if (
-    defender.classId === 'CYBER_ORC_ENFORCER' &&
-    attackerEffectiveFor < defender.stats.for
+    hasPassive(defender, 'heavy_chassis') &&
+    attackerEffectiveFor < getEffectiveFor(defender, flags)
   ) {
     return {
       pushBlocked: true,
@@ -414,6 +428,7 @@ function simulatePushOutcome(
       if (!tile || tile.hasPillar) continue;
       const occupant = getUnitAt(units, c);
       if (occupant && occupant.id !== defender.id) continue;
+      if (getDecoyAt(decoys, c)) continue;
       if (tile.elevation - curTile.elevation > 1) continue;
       chosen = tile;
       break;
@@ -483,24 +498,29 @@ function scoreTileSafety(
 ): number {
   let score = 0;
 
-  // Threat da nemici attivi sul campo
+  // Threat da nemici attivi sul campo ed esche Mirage
   const immediateMarkers = getThreateningEnemies(board, units, coord, 'AI');
+  const decoyMarkers = getThreateningDecoys(board, sit.state.decoys, coord, 'AI');
   for (const enemy of immediateMarkers) {
-    const wardenPenalty = enemy.classId === 'CHROME_DWARF_WARDEN' ? 12 : 0;
-    const enforcerPenalty = enemy.classId === 'CYBER_ORC_ENFORCER' ? 6 : 0;
+    const wardenPenalty = hasPassive(enemy, 'lockdown_zone') ? 12 : 0;
+    const enforcerPenalty = enemy.role === 'ENFORCER' ? 6 : 0;
     score -= (unit.hasFlag ? 24 : 7) + wardenPenalty + enforcerPenalty;
+  }
+  if (decoyMarkers.length > 0 && !unit.ignoreTackleZones) {
+    score -= (unit.hasFlag ? 18 : 6) * decoyMarkers.length;
   }
 
   // Rischio intercetto da nemici vicini (soprattutto se portatore bandiera)
   if (unit.hasFlag) {
     for (const enemy of sit.activePlayerUnits) {
       const dist = chebyshevDistance(coord, enemy.position);
-      if (enemy.classId === 'VALKYRIE_JET_BLITZER' && dist <= enemy.stats.mov + 3) {
+      const enemyAbility = getUnitAbilityId(enemy);
+      if (enemyAbility === 'sky_dive_tackle' && dist <= enemy.stats.mov + 3) {
         score -= dist <= 3 ? 28 : 12;
       } else if (dist <= enemy.stats.mov + 1) {
         score -= 8;
       }
-      if (enemy.classId === 'CHROME_DWARF_WARDEN' && dist <= 4) {
+      if (hasPassive(enemy, 'lockdown_zone') && dist <= 4) {
         score -= 6;
       }
     }
@@ -512,7 +532,7 @@ function scoreTileSafety(
       if (d <= 2 && (ally.role === 'WARDEN' || ally.role === 'ENFORCER')) {
         score += 7;
       }
-      if (d <= 2 && ally.classId === 'TECHNOMANCER_WEAVER') {
+      if (d <= 2 && hasPassive(ally, 'data_link')) {
         score += 4;
       }
     }
@@ -520,13 +540,16 @@ function scoreTileSafety(
 
   // Pericolo di essere spinti da un nemico adiacente in un dirupo o Plasma
   for (const enemy of immediateMarkers) {
+    const pushSteps = getUnitAbilityId(enemy) === 'hydraulic_slam' ? 2 : 1;
     const pushTest = simulatePushOutcome(
       board,
       units,
       enemy.position,
       { ...unit, position: coord, elevation: elev },
-      enemy.classId === 'CYBER_ORC_ENFORCER' ? 2 : 1,
-      enemy.stats.for,
+      pushSteps,
+      getEffectiveFor(enemy, sit.state.flags),
+      sit.state.decoys,
+      sit.state.flags,
     );
     if (pushTest.fallDamage > 0) score -= 18;
     if (pushTest.plasmaDamage > 0) score -= 16;
@@ -568,14 +591,21 @@ function scorePositionState(
 
   if (!unit.hasFlag && enemyFlag.status !== 'CARRIED' && sameCoord(enemyFlag.position, coord)) {
     score += enemyFlag.status === 'DROPPED' ? 290 : 260;
-    if (unit.classId === 'SYNTH_GOBLIN_QB' && enemyFlag.status === 'DROPPED') {
+    if (hasPassive(unit, 'scavenger') && enemyFlag.status === 'DROPPED') {
       score += 20; // Scavenger 0 MOV
     }
   }
 
   // 2. Valutazione Dodge / Plasma / Caduta lungo il percorso
   if (fromPath) {
-    const dodge = evaluatePathDodgeProfile(board, units, unit, unit.position, fromPath.path);
+    const dodge = evaluatePathDodgeProfile(
+      board,
+      units,
+      unit,
+      unit.position,
+      fromPath.path,
+      sit.state.decoys,
+    );
     if (dodge.dodgeChecks > 0) {
       if (unit.hasFlag) {
         if (dodge.combinedSuccessPercent < 70) {
@@ -649,8 +679,9 @@ function scorePositionState(
     const chebToCarrier = chebyshevDistance(coord, sit.playerCarrier.position);
     if (chebToCarrier === 1 && tile.elevation === sit.playerCarrier.elevation) {
       score += 48 * sit.carrierDangerMultiplier;
-      if (unit.classId === 'CHROME_DWARF_WARDEN') score += 28; // Lockdown Zone -25% Dodge
-    } else if (chebToCarrier <= 3 && unit.classId === 'VALKYRIE_JET_BLITZER') {
+      if (hasPassive(unit, 'lockdown_zone')) score += 28; // Lockdown Zone -25% Dodge
+      if (hasPassive(unit, 'mag_catcher')) score += 16; // Mag-Catcher pronto all'intercetto al drop
+    } else if (chebToCarrier <= 3 && getUnitAbilityId(unit) === 'sky_dive_tackle') {
       score += 24 * sit.carrierDangerMultiplier;
     }
 
@@ -724,7 +755,7 @@ function scorePositionState(
   }
 
   // 4. Verticalità / High Ground & Controllo Zone Speciali
-  score += tile.elevation * (unit.classId === 'VALKYRIE_JET_BLITZER' ? 5.5 : 3.4);
+  score += tile.elevation * (hasPassive(unit, 'aerial_superiority') ? 5.5 : 3.4);
 
   // Vantaggio High Ground sopra nemici vicini
   for (const enemy of sit.activePlayerUnits) {
@@ -741,17 +772,37 @@ function scorePositionState(
     if (hasCooldown) score += 12;
   }
 
-  // Data-Link support del Technomancer vicino al portatore o QB
-  if (unit.classId === 'TECHNOMANCER_WEAVER') {
+  // Data-Link support entro 2 caselle dal portatore o lanciatore
+  if (hasPassive(unit, 'data_link')) {
     for (const ally of sit.aiUnits) {
       if (ally.id === unit.id) continue;
       if (
-        (ally.hasFlag || ally.classId === 'SYNTH_GOBLIN_QB') &&
+        (ally.hasFlag || getUnitAbilityId(ally) === 'mag_cannon_pass') &&
         chebyshevDistance(coord, ally.position) <= 2
       ) {
         score += 12;
       }
     }
+  }
+
+  // Reactive Plating: +1 FOR vicino a una bandiera
+  if (
+    hasPassive(unit, 'reactive_plating') &&
+    (chebyshevDistance(coord, sit.state.flags.PLAYER.position) <= 3 ||
+      chebyshevDistance(coord, sit.state.flags.AI.position) <= 3)
+  ) {
+    score += 10;
+  }
+
+  // Tailwind Aura: premia posizionamento vicino ad alleati pronti a muovere
+  if (hasPassive(unit, 'tailwind_aura')) {
+    let buffedAllies = 0;
+    for (const ally of sit.aiUnits) {
+      if (ally.id !== unit.id && !ally.hasMoved && !ally.hasActed && chebyshevDistance(coord, ally.position) <= 2) {
+        buffedAllies += 1;
+      }
+    }
+    score += Math.min(2, buffedAllies) * 6;
   }
 
   return score;
@@ -772,7 +823,7 @@ function scoreBlockAction(
     attackerElev,
   );
 
-  const preview = previewBlock(virtualUnits, virtualUnit, enemy);
+  const preview = previewBlock(virtualUnits, virtualUnit, enemy, sit.state.flags);
   if (!preview.valid) return -9999;
 
   // Un portatore di bandiera non dovrebbe fermarsi a placcare inutilmente
@@ -788,6 +839,10 @@ function scoreBlockAction(
     preview.highGroundBonus * 6 +
     preview.aerialSuperiorityBonus * 5 +
     preview.attackerSupport * 6;
+
+  if (preview.reactivePlatingReflectDamage > 0) {
+    score -= attacker.stats.hp <= preview.reactivePlatingReflectDamage ? 220 : 8;
+  }
 
   if (enemy.stats.hp <= preview.expectedDamage) {
     score += 48; // KO probabile!
@@ -806,6 +861,8 @@ function scoreBlockAction(
       enemy,
       1,
       preview.attackerEffectiveFor,
+      sit.state.decoys,
+      sit.state.flags,
     );
     const pushProb = preview.pushChancePercent / 100;
     if (push.fallDamage > 0) {
@@ -867,6 +924,7 @@ function scorePassAction(
   const evalRes = evaluateFlagPass(board, virtualUnits, virtualUnit, receiver, {
     ignoreDistancePenalty: useMagCannon,
     maxRange: useMagCannon ? MAX_MAG_CANNON_PASS_RANGE : undefined,
+    decoys: sit.state.decoys,
   });
 
   if (!evalRes.valid) return { valid: false, score: -9999 };
@@ -891,18 +949,12 @@ function scorePassAction(
     return { valid: true, score };
   }
 
-  const receiverThreat = getThreateningEnemies(
-    board,
-    virtualUnits,
-    receiver.position,
-    'AI',
-  ).length;
-  const passerThreat = getThreateningEnemies(
-    board,
-    virtualUnits,
-    passerCoord,
-    'AI',
-  ).length;
+  const receiverThreat =
+    getThreateningEnemies(board, virtualUnits, receiver.position, 'AI').length +
+    getThreateningDecoys(board, sit.state.decoys, receiver.position, 'AI').length;
+  const passerThreat =
+    getThreateningEnemies(board, virtualUnits, passerCoord, 'AI').length +
+    getThreateningDecoys(board, sit.state.decoys, passerCoord, 'AI').length;
 
   // Non lanciare passaggi rischiosi verso compagni marcati o più lontani dalla meta
   if (!evalRes.isHandoff && evalRes.chancePercent < 62 && passerThreat < 2) {
@@ -954,6 +1006,7 @@ function selectBestDiveLanding(
       if (!tile || tile.hasPillar) continue;
       const occ = getUnitAt(units, coord);
       if (occ && !(coord.x === casterCoord.x && coord.z === casterCoord.z)) continue;
+      if (getDecoyAt(sit.state.decoys, coord)) continue;
 
       let s = tile.elevation * 4;
       if (tile.elevation > target.elevation || casterElev > target.elevation) {
@@ -981,6 +1034,7 @@ interface BestAbilityOption {
   description: string;
   resultingCoord?: GridCoord;
   resultingElev?: TileData['elevation'];
+  grantsMirageInvis?: boolean;
 }
 
 function evaluateClassAbilitiesAt(
@@ -990,20 +1044,19 @@ function evaluateClassAbilitiesAt(
   casterElev: TileData['elevation'],
   fromPath?: ReachableTileInfo,
 ): BestAbilityOption[] {
-  const { board, units } = sit.state;
+  const { board, units, decoys, flags } = sit.state;
   const results: BestAbilityOption[] = [];
 
-  const checkCooldown = (abilityId: string) => (caster.cooldowns[abilityId] ?? 0) === 0;
+  const abilityId = getUnitAbilityId(caster);
+  const checkCooldown = (id: string) => (caster.cooldowns[id] ?? 0) === 0;
   const hasFlagNow =
     caster.hasFlag ||
-    (sit.state.flags.PLAYER.status !== 'CARRIED' &&
-      (sameCoord(sit.state.flags.PLAYER.position, casterCoord) ||
-        Boolean(
-          fromPath?.path.some((s) => sameCoord(s.coord, sit.state.flags.PLAYER.position)),
-        )));
+    (flags.PLAYER.status !== 'CARRIED' &&
+      (sameCoord(flags.PLAYER.position, casterCoord) ||
+        Boolean(fromPath?.path.some((s) => sameCoord(s.coord, flags.PLAYER.position)))));
 
-  switch (caster.classId) {
-    case 'CYBER_ORC_ENFORCER': {
+  switch (abilityId) {
+    case 'hydraulic_slam': {
       if (!checkCooldown('hydraulic_slam')) break;
       const { virtualUnit, virtualUnits } = createVirtualUnitSnapshot(
         units,
@@ -1012,13 +1065,14 @@ function evaluateClassAbilitiesAt(
         casterElev,
       );
 
+      const casterEffectiveFor = getEffectiveFor(caster, flags);
       for (const enemy of sit.playerUnits) {
         if (chebyshevDistance(casterCoord, enemy.position) !== 1) continue;
         if (Math.abs(casterElev - enemy.elevation) > 1) continue;
 
         const slamDmg = Math.max(
           2,
-          3 + Math.floor(caster.stats.for / 2) - Math.floor(enemy.stats.arm / 2),
+          3 + Math.floor(casterEffectiveFor / 2) - Math.floor(getEffectiveArm(enemy) / 2),
         );
         const push = simulatePushOutcome(
           board,
@@ -1026,10 +1080,15 @@ function evaluateClassAbilitiesAt(
           casterCoord,
           enemy,
           2,
-          caster.stats.for + 2,
+          casterEffectiveFor + 2,
+          decoys,
+          flags,
         );
 
         let score = slamDmg * 9 + 34; // Knockdown garantito
+        if (hasPassive(enemy, 'reactive_plating')) {
+          score -= caster.stats.hp <= 1 ? 220 : 8;
+        }
         if (enemy.stats.hp <= slamDmg + push.fallDamage + push.plasmaDamage + push.crushDamage) {
           score += 55;
         }
@@ -1054,10 +1113,73 @@ function evaluateClassAbilitiesAt(
       break;
     }
 
-    case 'NEON_ELF_STRIKER': {
+    case 'seismic_stomp': {
+      if (!checkCooldown('seismic_stomp')) break;
+      const adjacentEnemies = sit.playerUnits.filter(
+        (enemy) =>
+          enemy.elevation === casterElev &&
+          areAdjacent(casterCoord, enemy.position),
+      );
+      if (adjacentEnemies.length === 0) break;
+
+      const { virtualUnits } = createVirtualUnitSnapshot(
+        units,
+        caster,
+        casterCoord,
+        casterElev,
+      );
+      const casterEffectiveFor = getEffectiveFor(caster, flags);
+      let totalScore = adjacentEnemies.length >= 2 ? 22 : 6;
+
+      for (const enemy of adjacentEnemies) {
+        const stompDmg = Math.max(
+          1,
+          2 + Math.floor(casterEffectiveFor / 3) - Math.floor(getEffectiveArm(enemy) / 2),
+        );
+        const push = simulatePushOutcome(
+          board,
+          virtualUnits,
+          casterCoord,
+          enemy,
+          1,
+          casterEffectiveFor,
+          decoys,
+          flags,
+        );
+
+        let enemyScore = stompDmg * 8 + 12;
+        if (enemy.stats.hp <= stompDmg + push.fallDamage + push.plasmaDamage + push.crushDamage) {
+          enemyScore += 44;
+        }
+        if (enemy.hasFlag) {
+          enemyScore += 45 * sit.carrierDangerMultiplier;
+        }
+        if (push.fallDamage > 0) {
+          enemyScore += 45 + push.fallDamage * 9 + (enemy.hasFlag ? 90 : 0);
+        }
+        if (push.plasmaDamage > 0) {
+          enemyScore += 38 * (push.plasmaDamage / 3);
+        }
+        if (push.crushDamage > 0) enemyScore += 10;
+        totalScore += enemyScore;
+      }
+
+      if (totalScore > 16) {
+        results.push({
+          options: { targetCoord: { ...casterCoord } },
+          score: totalScore,
+          description: `Seismic Stomp (${adjacentEnemies.length} nemici)`,
+        });
+      }
+      break;
+    }
+
+    case 'blink_skate': {
       if (!checkCooldown('blink_skate')) break;
       const isCurrentlyMarked =
-        getThreateningEnemies(board, units, casterCoord, 'AI').length > 0;
+        getThreateningEnemies(board, units, casterCoord, 'AI').length +
+          getThreateningDecoys(board, decoys, casterCoord, 'AI').length >
+        0;
 
       for (const row of board) {
         for (const tile of row) {
@@ -1067,19 +1189,18 @@ function evaluateClassAbilitiesAt(
           if (tile.elevation - casterElev > 2) continue;
           const occ = getUnitAt(units, tile.coord);
           if (occ && occ.id !== caster.id) continue;
+          if (getDecoyAt(decoys, tile.coord)) continue;
 
-          // Valuta posizione di arrivo ignorando le Tackle Zones!
           let s = scorePositionState(sit, { ...caster, hasFlag: hasFlagNow }, tile.coord);
           if (tile.specialZone === 'PLASMA_HAZARD') {
             s -= caster.stats.hp <= 3 ? 500 : 48;
           }
           if (isCurrentlyMarked) {
-            s += 28; // Blink-Skate evita la Schivata!
+            s += 28;
           }
           const deltaElev = tile.elevation - casterElev;
-          if (deltaElev >= 2) s += 10; // Salita verticale gratis senza costiextra
+          if (deltaElev >= 2) s += 10;
 
-          // Filtra solo destinazioni realmente migliorative
           const baseStandScore = scorePositionState(
             sit,
             { ...caster, hasFlag: hasFlagNow },
@@ -1101,8 +1222,43 @@ function evaluateClassAbilitiesAt(
       break;
     }
 
-    case 'VALKYRIE_JET_BLITZER': {
+    case 'mirage_decoy': {
+      if (!checkCooldown('mirage_decoy')) break;
+      const markers =
+        getThreateningEnemies(board, units, casterCoord, 'AI').length +
+        getThreateningDecoys(board, decoys, casterCoord, 'AI').length;
+      const nearbyEnemies = sit.activePlayerUnits.filter(
+        (e) => e.elevation === casterElev && areAdjacent(casterCoord, e.position),
+      ).length;
+
+      let score = 8;
+      if (markers > 0) {
+        // Permette di fuggire da qualsiasi Tackle Zone con 100% sicurezza
+        score += hasFlagNow ? 75 : 36;
+      }
+      if (nearbyEnemies > 0) {
+        score += nearbyEnemies * 18;
+      }
+      if (sit.playerCarrier && chebyshevDistance(casterCoord, sit.playerCarrier.position) <= 2) {
+        score += 24; // Blocca corridoio e proietta Tackle Zone sul portatore Player
+      }
+
+      if (score >= 22) {
+        results.push({
+          options: { targetCoord: { ...casterCoord } },
+          score,
+          description: `Mirage Decoy su (${casterCoord.x}, ${casterCoord.z})`,
+          resultingCoord: { ...casterCoord },
+          resultingElev: casterElev,
+          grantsMirageInvis: true,
+        });
+      }
+      break;
+    }
+
+    case 'sky_dive_tackle': {
       if (!checkCooldown('sky_dive_tackle')) break;
+      const hasAerial = hasPassive(caster, 'aerial_superiority');
       for (const enemy of sit.playerUnits) {
         if (chebyshevDistance(casterCoord, enemy.position) > 3) continue;
         const landing = selectBestDiveLanding(
@@ -1116,17 +1272,22 @@ function evaluateClassAbilitiesAt(
         if (!landing) continue;
 
         const aerialBonus =
-          casterElev > enemy.elevation || landing.elevation > enemy.elevation ? 2 : 0;
-        const dmg = Math.max(1, 3 + aerialBonus - Math.floor(enemy.stats.arm / 2));
+          hasAerial && (casterElev > enemy.elevation || landing.elevation > enemy.elevation)
+            ? 2
+            : 0;
+        const dmg = Math.max(1, 3 + aerialBonus - Math.floor(getEffectiveArm(enemy) / 2));
 
-        let score = dmg * 9 + 40; // Knockdown garantito
+        let score = dmg * 9 + 40;
+        if (hasPassive(enemy, 'reactive_plating')) {
+          score -= caster.stats.hp <= 1 ? 220 : 8;
+        }
         if (aerialBonus > 0) score += 16;
         if (enemy.stats.hp <= dmg) score += 48;
         if (enemy.hasFlag) {
           score += 180 * sit.carrierDangerMultiplier;
         }
         if (landing.specialZone === 'PLASMA_HAZARD') score -= 70;
-        if (hasFlagNow) score -= 40; // Portatrice evita di tuffarsi su nemici inutilmente
+        if (hasFlagNow) score -= 40;
 
         results.push({
           options: {
@@ -1143,7 +1304,82 @@ function evaluateClassAbilitiesAt(
       break;
     }
 
-    case 'CHROME_DWARF_WARDEN': {
+    case 'photon_lance': {
+      if (!checkCooldown('photon_lance')) break;
+      const { virtualUnits } = createVirtualUnitSnapshot(
+        units,
+        caster,
+        casterCoord,
+        casterElev,
+      );
+      const casterEffectiveFor = getEffectiveFor(caster, flags);
+
+      for (const enemy of sit.playerUnits) {
+        const dist = chebyshevDistance(casterCoord, enemy.position);
+        if (dist < 1 || dist > 4) continue;
+        if (!isStraightLine(casterCoord, enemy.position)) continue;
+        if (!hasClearStraightPath(board, virtualUnits, casterCoord, enemy.position, decoys)) {
+          continue;
+        }
+        if (!hasLineOfSight(board, casterCoord, enemy.position)) continue;
+
+        const hgBonus = casterElev > enemy.elevation ? 1 : 0;
+        const dmg = Math.max(2, 3 + hgBonus - Math.floor(getEffectiveArm(enemy) / 2));
+        const push = simulatePushOutcome(
+          board,
+          virtualUnits,
+          casterCoord,
+          enemy,
+          1,
+          casterEffectiveFor,
+          decoys,
+          flags,
+        );
+
+        let score = dmg * 9 + 22; // include valore del -2 MOV per 1 turno
+        if (enemy.stats.hp <= dmg + push.fallDamage + push.plasmaDamage + push.crushDamage) {
+          score += 50;
+        }
+        if (enemy.hasFlag) {
+          score += 115 * sit.carrierDangerMultiplier; // Rallentare di 2 MOV il portatore è decisivo
+        } else if (enemy.role === 'STRIKER' && enemy.position.x >= 7) {
+          score += 24;
+        }
+        if (push.fallDamage > 0) {
+          score += 45 + push.fallDamage * 9 + (enemy.hasFlag ? 90 : 0);
+        }
+        if (push.plasmaDamage > 0) {
+          score += 40 * (push.plasmaDamage / 3);
+        }
+        if (push.crushDamage > 0) score += 12;
+
+        if (enemy.hasFlag && !push.causedFallKnockdown) {
+          const beforeD = getMapDistance(
+            sit.distToPlayerGoal,
+            enemy.position,
+            sit.playerGoalTiles.map((t) => t.coord),
+          );
+          const afterD = getMapDistance(
+            sit.distToPlayerGoal,
+            push.finalCoord,
+            sit.playerGoalTiles.map((t) => t.coord),
+          );
+          if (afterD < beforeD) score -= 24;
+          else if (afterD > beforeD) score += 20;
+        }
+
+        if (hasFlagNow && !enemy.hasFlag) score -= 35;
+
+        results.push({
+          options: { targetUnit: enemy, targetCoord: { ...enemy.position } },
+          score,
+          description: `Photon Lance su ${enemy.name}`,
+        });
+      }
+      break;
+    }
+
+    case 'gravity_grapple': {
       if (!checkCooldown('gravity_grapple')) break;
       const { virtualUnits } = createVirtualUnitSnapshot(
         units,
@@ -1156,13 +1392,14 @@ function evaluateClassAbilitiesAt(
         const dist = chebyshevDistance(casterCoord, enemy.position);
         if (dist < 2 || dist > 4) continue;
         if (!isStraightLine(casterCoord, enemy.position)) continue;
-        if (!hasClearStraightPath(board, virtualUnits, casterCoord, enemy.position)) continue;
+        if (!hasClearStraightPath(board, virtualUnits, casterCoord, enemy.position, decoys)) {
+          continue;
+        }
         if (!hasLineOfSight(board, casterCoord, enemy.position)) continue;
 
-        // Cyber-Orc con FOR superiore resiste grazie a Heavy Chassis
         if (
-          enemy.classId === 'CYBER_ORC_ENFORCER' &&
-          caster.stats.for < enemy.stats.for
+          hasPassive(enemy, 'heavy_chassis') &&
+          getEffectiveFor(caster, flags) < getEffectiveFor(enemy, flags)
         ) {
           continue;
         }
@@ -1172,10 +1409,9 @@ function evaluateClassAbilitiesAt(
         const pullDest: GridCoord = { x: casterCoord.x + dx, z: casterCoord.z + dz };
         const destTile = getTile(board, pullDest);
         if (!destTile || destTile.hasPillar) continue;
-        const occ = getUnitAt(virtualUnits, pullDest);
-        if (occ) continue;
+        if (getUnitAt(virtualUnits, pullDest) || getDecoyAt(decoys, pullDest)) continue;
 
-        let score = 26; // Trascina in Lockdown Zone (-25% Dodge!)
+        let score = 26;
         const drop = enemy.elevation - destTile.elevation;
         if (drop >= 2) {
           const fallDmg = drop === 2 ? 2 : 4;
@@ -1199,7 +1435,7 @@ function evaluateClassAbilitiesAt(
           if (afterGoal > beforeGoal) {
             score += (afterGoal - beforeGoal) * 28;
           } else if (afterGoal < beforeGoal) {
-            score -= 60; // Non tirare il portatore più vicino alla sua meta!
+            score -= 60;
           }
         }
 
@@ -1212,101 +1448,187 @@ function evaluateClassAbilitiesAt(
       break;
     }
 
-    case 'SYNTH_GOBLIN_QB': {
-      if (!checkCooldown('mag_cannon_pass')) break;
-      if (hasFlagNow) {
-        for (const ally of sit.aiUnits) {
-          if (ally.id === caster.id || !isUnitActive(ally) || ally.hasFlag) continue;
-          const evalPass = scorePassAction(
-            sit,
-            caster,
-            casterCoord,
-            casterElev,
-            ally,
-            true,
-          );
-          if (evalPass.valid && evalPass.score > 10) {
-            results.push({
-              options: {
-                targetUnit: ally,
-                targetCoord: { ...ally.position },
-                magCannonMode: 'LONG_PASS',
-              },
-              score: evalPass.score + 12,
-              description: `Mag-Cannon Pass a ${ally.name}`,
-            });
-          }
-        }
-      } else {
-        // Scambio posizione tattico entro 3 caselle: utile per teletrasportare il portatore verso la meta o fuori dai guai
-        for (const ally of sit.aiUnits) {
-          if (ally.id === caster.id || !isUnitActive(ally)) continue;
-          if (chebyshevDistance(casterCoord, ally.position) > 3) continue;
-
-          if (ally.hasFlag) {
-            const qbGoalDist = getMapDistance(
-              sit.distToAiGoal,
-              casterCoord,
-              sit.aiGoalTiles.map((t) => t.coord),
-            );
-            const allyGoalDist = getMapDistance(
-              sit.distToAiGoal,
-              ally.position,
-              sit.aiGoalTiles.map((t) => t.coord),
-            );
-            const qbTile = getTile(board, casterCoord);
-            if (qbTile && isAiGoalTile(qbTile) && sit.ownFlagAtBase) {
-              results.push({
-                options: {
-                  targetUnit: ally,
-                  targetCoord: { ...ally.position },
-                  magCannonMode: 'POSITION_SWAP',
-                },
-                score: 1120,
-                description: `Mag-Cannon Swap in meta con ${ally.name}`,
-                resultingCoord: { ...ally.position },
-                resultingElev: ally.elevation,
-              });
-            } else if (qbGoalDist + 2 <= allyGoalDist) {
-              const qbThreat = getThreateningEnemies(board, units, casterCoord, 'AI').length;
-              const allyThreat = getThreateningEnemies(
-                board,
-                units,
-                ally.position,
-                'AI',
-              ).length;
-              const gain = (allyGoalDist - qbGoalDist) * 16 + (allyThreat - qbThreat) * 18;
-              if (gain > 20) {
-                results.push({
-                  options: {
-                    targetUnit: ally,
-                    targetCoord: { ...ally.position },
-                    magCannonMode: 'POSITION_SWAP',
-                  },
-                  score: gain,
-                  description: `Mag-Cannon Swap tattico con ${ally.name}`,
-                  resultingCoord: { ...ally.position },
-                  resultingElev: ally.elevation,
-                });
-              }
-            }
-          }
+    case 'mag_cannon_pass': {
+      if (!checkCooldown('mag_cannon_pass') || !hasFlagNow) break;
+      for (const ally of sit.aiUnits) {
+        if (ally.id === caster.id || !isUnitActive(ally) || ally.hasFlag) continue;
+        const evalPass = scorePassAction(
+          sit,
+          caster,
+          casterCoord,
+          casterElev,
+          ally,
+          true,
+        );
+        if (evalPass.valid && evalPass.score > 10) {
+          results.push({
+            options: {
+              targetUnit: ally,
+              targetCoord: { ...ally.position },
+              magCannonMode: 'LONG_PASS',
+            },
+            score: evalPass.score + 12,
+            description: `Mag-Cannon Pass a ${ally.name}`,
+          });
         }
       }
       break;
     }
 
-    case 'TECHNOMANCER_WEAVER': {
+    case 'phase_swap': {
+      if (!checkCooldown('phase_swap')) break;
+      const casterTile = getTile(board, casterCoord);
+      const casterGoalDist = getMapDistance(
+        sit.distToAiGoal,
+        casterCoord,
+        sit.aiGoalTiles.map((t) => t.coord),
+      );
+      const casterThreat =
+        getThreateningEnemies(board, units, casterCoord, 'AI').length +
+        getThreateningDecoys(board, decoys, casterCoord, 'AI').length;
+
+      // 1. Scambio tattico con alleato (+1 ARM per 1 turno)
+      for (const ally of sit.aiUnits) {
+        if (ally.id === caster.id || !isUnitOnField(ally)) continue;
+        const dist = chebyshevDistance(casterCoord, ally.position);
+        if (dist < 1 || dist > 4) continue;
+        if (dist > 1 && !hasLineOfSight(board, casterCoord, ally.position)) continue;
+
+        const allyGoalDist = getMapDistance(
+          sit.distToAiGoal,
+          ally.position,
+          sit.aiGoalTiles.map((t) => t.coord),
+        );
+        const allyTile = getTile(board, ally.position);
+        const allyThreat =
+          getThreateningEnemies(board, units, ally.position, 'AI').length +
+          getThreateningDecoys(board, decoys, ally.position, 'AI').length;
+
+        if (ally.hasFlag) {
+          if (casterTile && isAiGoalTile(casterTile) && sit.ownFlagAtBase) {
+            results.push({
+              options: { targetUnit: ally, targetCoord: { ...ally.position } },
+              score: 1120,
+              description: `Phase Swap in meta con ${ally.name}`,
+              resultingCoord: { ...ally.position },
+              resultingElev: ally.elevation,
+            });
+          } else if (casterGoalDist + 2 <= allyGoalDist) {
+            const gain =
+              (allyGoalDist - casterGoalDist) * 16 + (allyThreat - casterThreat) * 16 + 10;
+            if (gain > 22) {
+              results.push({
+                options: { targetUnit: ally, targetCoord: { ...ally.position } },
+                score: gain,
+                description: `Phase Swap tattico con ${ally.name}`,
+                resultingCoord: { ...ally.position },
+                resultingElev: ally.elevation,
+              });
+            }
+          }
+        } else if (hasFlagNow && allyTile) {
+          if (isAiGoalTile(allyTile) && sit.ownFlagAtBase) {
+            results.push({
+              options: { targetUnit: ally, targetCoord: { ...ally.position } },
+              score: 1120,
+              description: `Phase Swap portatore in meta con ${ally.name}`,
+              resultingCoord: { ...ally.position },
+              resultingElev: ally.elevation,
+            });
+          } else if (allyGoalDist + 2 <= casterGoalDist) {
+            const gain =
+              (casterGoalDist - allyGoalDist) * 15 + (casterThreat - allyThreat) * 14 + 10;
+            if (gain > 22) {
+              results.push({
+                options: { targetUnit: ally, targetCoord: { ...ally.position } },
+                score: gain,
+                description: `Phase Swap verso meta con ${ally.name}`,
+                resultingCoord: { ...ally.position },
+                resultingElev: ally.elevation,
+              });
+            }
+          }
+        } else if (allyThreat >= 1 && casterThreat === 0) {
+          // Salva un alleato marcato conferendogli +1 ARM
+          results.push({
+            options: { targetUnit: ally, targetCoord: { ...ally.position } },
+            score: 26,
+            description: `Phase Swap difensivo con ${ally.name}`,
+            resultingCoord: { ...ally.position },
+            resultingElev: ally.elevation,
+          });
+        }
+      }
+
+      // 2. Scambio con nemico non-Portatore entro 4 caselle in LoS
+      for (const enemy of sit.playerUnits) {
+        if (enemy.hasFlag) continue;
+        const dist = chebyshevDistance(casterCoord, enemy.position);
+        if (dist < 1 || dist > 4) continue;
+        if (dist > 1 && !hasLineOfSight(board, casterCoord, enemy.position)) continue;
+
+        const enemyTile = getTile(board, enemy.position);
+        if (!enemyTile) continue;
+        if (enemyTile.specialZone === 'PLASMA_HAZARD' && caster.stats.hp <= 3) continue;
+
+        let score = 0;
+        // Se Mox ha la bandiera e il nemico è molto più vicino alla nostra meta
+        if (hasFlagNow) {
+          const enemyGoalDist = getMapDistance(
+            sit.distToAiGoal,
+            enemy.position,
+            sit.aiGoalTiles.map((t) => t.coord),
+          );
+          if (isAiGoalTile(enemyTile) && sit.ownFlagAtBase) {
+            score = 1100;
+          } else if (enemyGoalDist + 2 <= casterGoalDist) {
+            score = (casterGoalDist - enemyGoalDist) * 14;
+          }
+        } else {
+          // Cattura la bandiera nemica se il nemico si trova sul piedistallo/bandiera caduta
+          if (
+            flags.PLAYER.status !== 'CARRIED' &&
+            sameCoord(enemy.position, flags.PLAYER.position)
+          ) {
+            score += 240;
+          }
+          // Sposta un difensore ostico (Warden/Enforcer) lontano dal nostro portatore o dentro Plasma
+          if (casterTile?.specialZone === 'PLASMA_HAZARD') {
+            score += 42;
+          }
+          if (
+            sit.aiCarrier &&
+            chebyshevDistance(enemy.position, sit.aiCarrier.position) <= 2 &&
+            (hasPassive(enemy, 'lockdown_zone') || enemy.role === 'ENFORCER')
+          ) {
+            score += 38;
+          }
+        }
+
+        if (score > 24) {
+          results.push({
+            options: { targetUnit: enemy, targetCoord: { ...enemy.position } },
+            score,
+            description: `Phase Swap su nemico ${enemy.name}`,
+            resultingCoord: { ...enemy.position },
+            resultingElev: enemy.elevation,
+          });
+        }
+      }
+      break;
+    }
+
+    case 'tectonic_holo_block': {
       if (!checkCooldown('tectonic_holo_block')) break;
-      const ownDropped = sit.state.flags.AI.status === 'DROPPED' ? sit.state.flags.AI.position : null;
-      const enemyDropped =
-        sit.state.flags.PLAYER.status === 'DROPPED' ? sit.state.flags.PLAYER.position : null;
+      const ownDropped = flags.AI.status === 'DROPPED' ? flags.AI.position : null;
+      const enemyDropped = flags.PLAYER.status === 'DROPPED' ? flags.PLAYER.position : null;
 
       for (const row of board) {
         for (const tile of row) {
           if (tile.hasPillar || tile.flagBaseTeam || tile.goalTeam) continue;
           if (chebyshevDistance(casterCoord, tile.coord) > 3) continue;
           if (getUnitAt(units, tile.coord)) continue;
+          if (getDecoyAt(decoys, tile.coord)) continue;
 
           // 1. BARRIER per sbarrare la strada al portatore nemico o ai runner avanzati
           const hasDroppedFlag =
@@ -1331,7 +1653,6 @@ function evaluateClassAbilitiesAt(
                 barrierScore = 62 * sit.carrierDangerMultiplier;
               }
             } else {
-              // Chiude corsie centrali davanti ai nemici più avanzati
               for (const enemy of sit.activePlayerUnits) {
                 if (
                   chebyshevDistance(tile.coord, enemy.position) === 1 &&
@@ -1343,7 +1664,6 @@ function evaluateClassAbilitiesAt(
               }
             }
 
-            // Evita di murare davanti al proprio portatore
             if (sit.aiCarrier && chebyshevDistance(tile.coord, sit.aiCarrier.position) <= 2) {
               barrierScore = 0;
             }
@@ -1367,7 +1687,7 @@ function evaluateClassAbilitiesAt(
               if (
                 ally.id !== caster.id &&
                 chebyshevDistance(tile.coord, ally.position) === 1 &&
-                (ally.classId === 'VALKYRIE_JET_BLITZER' || ally.hasFlag)
+                (hasPassive(ally, 'aerial_superiority') || ally.hasFlag)
               ) {
                 raiseScore += 22;
               }
@@ -1492,7 +1812,7 @@ function planBestActivationForUnit(
     if (unit.hasMoved) {
       return { unitId: unit.id, firstStep: null, score: -1 };
     }
-    const postStandMov = Math.max(0, unit.stats.mov - 2);
+    const postStandMov = Math.max(0, computeUnitTurnMovBudget(units, unit) - 2);
     const { virtualUnit, virtualUnits } = createVirtualUnitSnapshot(
       units,
       unit,
@@ -1543,7 +1863,7 @@ function planStandingUnit(
   availMov: number,
   rollerBoostUsed: boolean,
 ): UnitActivationPlan {
-  const { board, units } = sit.state;
+  const { board, units, decoys } = sit.state;
   const baselineScore = scorePositionState(sit, unit, unit.position);
   let bestPlan: UnitActivationPlan = {
     unitId: unit.id,
@@ -1557,13 +1877,15 @@ function planStandingUnit(
     }
   };
 
-  const occupied = buildOccupiedCoordsSet(units, unit.id);
+  const occupied = buildOccupiedCoordsSet(units, unit.id, decoys);
+  const ignoreClimb = hasPassive(unit, 'feather_step');
   const reachable =
     canMove && availMov > 0
       ? getReachableTiles(board, unit.position, availMov, {
           occupiedCoords: occupied,
           rollerBoostUsed,
           preferSafePath: true,
+          ignoreClimbPenalty: ignoreClimb,
         })
       : new Map<string, ReachableTileInfo>();
 
@@ -1594,7 +1916,7 @@ function planStandingUnit(
       // Action Only
       consider(actionStep, baselineScore + act.score);
 
-      // Action -> Move (es. Blink-Skate via dalle Tackle Zones poi corsa, oppure Block/Slam poi avanzata)
+      // Action -> Move (es. Blink-Skate, Mirage Decoy o Swap poi corsa)
       if (canMove && availMov > 0) {
         const nextPos = act.resultingCoord ?? unit.position;
         const nextElev = act.resultingElev ?? unit.elevation;
@@ -1605,20 +1927,24 @@ function planStandingUnit(
             ? false
             : unit.hasFlag;
 
-        // Se è Blink-Skate o Swap, cerca movimenti dal punto d'arrivo
         if (act.resultingCoord || actionStep.type === 'PASS') {
           const { virtualUnit, virtualUnits } = createVirtualUnitSnapshot(
             units,
             unit,
             nextPos,
             nextElev,
-            { hasFlag: afterActionHasFlag, hasActed: true },
+            {
+              hasFlag: afterActionHasFlag,
+              hasActed: true,
+              ignoreTackleZones: Boolean(act.grantsMirageInvis || unit.ignoreTackleZones),
+            },
           );
-          const nextOcc = buildOccupiedCoordsSet(virtualUnits, virtualUnit.id);
+          const nextOcc = buildOccupiedCoordsSet(virtualUnits, virtualUnit.id, decoys);
           const postReachable = getReachableTiles(board, nextPos, availMov, {
             occupiedCoords: nextOcc,
             rollerBoostUsed,
             preferSafePath: true,
+            ignoreClimbPenalty: ignoreClimb,
           });
           let bestFollowScore = scorePositionState(sit, virtualUnit, nextPos);
           for (const follow of postReachable.values()) {
@@ -1633,7 +1959,7 @@ function planStandingUnit(
 
   // C. Move -> Action (es. Move + Sky-Dive / Hydraulic Slam / Gravity Grapple / Block / Pass / Blink-Skate)
   if (canMove && canAct && reachable.size > 0) {
-    // Ordina le caselle raggiungibili per rilevanza per non esplodere con Blink-Skate/Tectonic
+    const unitAbilityId = getUnitAbilityId(unit);
     const rankedReachable = Array.from(reachable.values()).sort(
       (a, b) =>
         scorePositionState(sit, unit, b.coord, b) -
@@ -1646,7 +1972,6 @@ function planStandingUnit(
       if (!tile) continue;
 
       const movePosScore = scorePositionState(sit, unit, info.coord, info);
-      // Evita di pianificare combo se il movimento stesso comporta un enorme suicidio/fallimento Dodge
       if (movePosScore <= -180) continue;
 
       const stdActs = evaluateStandardActionsAt(
@@ -1657,9 +1982,9 @@ function planStandingUnit(
         info,
       );
 
-      // Per abilità a lungo raggio costose (Blink-Skate, Tectonic), valuta solo le top 8 mosse
+      // Per abilità a lungo raggio costose su tutta la griglia, valuta solo le top 8 mosse
       const allowExpensiveAbilitySearch =
-        (unit.classId !== 'NEON_ELF_STRIKER' && unit.classId !== 'TECHNOMANCER_WEAVER') ||
+        (unitAbilityId !== 'blink_skate' && unitAbilityId !== 'tectonic_holo_block') ||
         idx < 8;
       const abilActs = allowExpensiveAbilitySearch
         ? evaluateClassAbilitiesAt(sit, unit, info.coord, tile.elevation, info)
@@ -1687,6 +2012,7 @@ function planStandingUnit(
       occupiedCoords: occupied,
       rollerBoostUsed,
       preferSafePath: true,
+      ignoreClimbPenalty: ignoreClimb,
     });
     for (const info of sprintReachable.values()) {
       const key = coordKey(info.coord);

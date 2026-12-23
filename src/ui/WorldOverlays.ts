@@ -4,6 +4,7 @@ import type { UnitVisualHandle } from '../entities';
 import {
   calculateDodgeChance,
   evaluateFlagPass,
+  getDecoyAt,
   getUnitAt,
   isUnitOnField,
   previewBlock,
@@ -111,6 +112,7 @@ export class WorldOverlays {
           selectedUnit,
           prevCoord,
           step.coord,
+          state.decoys,
         );
         if (dodge.required) {
           minDodge =
@@ -272,16 +274,25 @@ export class WorldOverlays {
       const hoveredUnit = getUnitAt(state.units, this.hoveredCoord);
       const mode = this.manager.getCommandMode();
 
+      const hoveredDecoy = getDecoyAt(state.decoys, this.hoveredCoord);
+      if (hoveredDecoy) {
+        badges.push('<span class="wbadge wbadge--cyan">Mirage Decoy (TZ)</span>');
+      }
+
       if (selected && selected.team === 'PLAYER' && isUnitOnField(selected) && hoveredUnit) {
         if (mode === 'BLOCK' && hoveredUnit.team === 'AI') {
-          const prev = previewBlock(state.units, selected, hoveredUnit);
+          const prev = previewBlock(state.units, selected, hoveredUnit, state.flags);
           if (prev.valid) {
             badges.push(
-              `<span class="wbadge wbadge--danger">Placca · ${prev.expectedDamage} DMG · KD ${prev.knockdownChancePercent}%</span>`,
+              `<span class="wbadge wbadge--danger">Placca · ${prev.expectedDamage} DMG · KD ${prev.knockdownChancePercent}%${
+                prev.reactivePlatingReflectDamage > 0 ? ' · Rifl -1' : ''
+              }</span>`,
             );
           }
         } else if (mode === 'PASS' && hoveredUnit.team === 'PLAYER' && hoveredUnit.id !== selected.id) {
-          const passEval = evaluateFlagPass(state.board, state.units, selected, hoveredUnit);
+          const passEval = evaluateFlagPass(state.board, state.units, selected, hoveredUnit, {
+            decoys: state.decoys,
+          });
           if (passEval.valid) {
             badges.push(
               `<span class="wbadge wbadge--gold">${passEval.isHandoff ? 'Handoff 100%' : `Passaggio ${passEval.chancePercent}%`}</span>`,

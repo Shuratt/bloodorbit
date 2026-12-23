@@ -14,6 +14,8 @@ export interface SceneManagerOptions {
     minZ: number;
     maxZ: number;
   };
+  /** Velocità panning tastiera WASD in unità mondo al secondo (default: 12). */
+  keyboardPanSpeed?: number;
 }
 
 export type FrameUpdateCallback = (deltaSeconds: number, elapsedSeconds: number) => void;
@@ -42,9 +44,16 @@ export class SceneManager {
   private readonly defaultTarget: THREE.Vector3;
   private readonly defaultCameraPosition: THREE.Vector3;
   private readonly panBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  private readonly keyboardPanSpeed: number;
   private readonly clock = new THREE.Clock();
   private readonly updateCallbacks = new Set<FrameUpdateCallback>();
+  private readonly pressedPanKeys = new Set<'w' | 'a' | 's' | 'd'>();
+  private readonly worldUp = new THREE.Vector3(0, 1, 0);
+  private readonly panForward = new THREE.Vector3();
+  private readonly panRight = new THREE.Vector3();
+  private readonly panMoveDir = new THREE.Vector3();
 
+  private keyboardPanEnabled = true;
   private animationFrameId: number | null = null;
   private transition: CameraTransition | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -57,11 +66,12 @@ export class SceneManager {
       options.defaultCameraPosition ?? new THREE.Vector3(0, 14.5, 15.5)
     ).clone();
     this.panBounds = options.panBounds ?? {
-      minX: -9,
-      maxX: 9,
-      minZ: -6,
-      maxZ: 6,
+      minX: -9.5,
+      maxX: 9.5,
+      minZ: -6.5,
+      maxZ: 6.5,
     };
+    this.keyboardPanSpeed = options.keyboardPanSpeed ?? 12;
 
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
@@ -161,6 +171,8 @@ export class SceneManager {
   private bindEvents(): void {
     this.controls.addEventListener('start', this.handleControlsStart);
     window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
     window.addEventListener('resize', this.handleResize);
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -169,28 +181,61 @@ export class SceneManager {
     }
   }
 
+  public setKeyboardPanEnabled(enabled: boolean): void {
+    this.keyboardPanEnabled = enabled;
+    if (!enabled) {
+      this.pressedPanKeys.clear();
+    }
+  }
+
+  private isInputElement(el: Element | null): boolean {
+    if (!el || !(el instanceof HTMLElement)) return false;
+    return (
+      el.tagName === 'INPUT' ||
+      el.tagName === 'TEXTAREA' ||
+      el.tagName === 'SELECT' ||
+      el.isContentEditable
+    );
+  }
+
   private readonly handleControlsStart = (): void => {
     // Interrompe l'eventuale animazione di reset se l'utente riprende il controllo
     this.transition = null;
+  };
+
+  private readonly handleWindowBlur = (): void => {
+    this.pressedPanKeys.clear();
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    const target = event.target as HTMLElement | null;
     if (
-      target &&
-      (target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT' ||
-        target.isContentEditable)
+      this.isInputElement(event.target as Element | null) ||
+      this.isInputElement(document.activeElement)
     ) {
       return;
     }
 
-    if (event.key === 'c' || event.key === 'C') {
+    const lower = event.key.toLowerCase();
+    if (lower === 'w' || lower === 'a' || lower === 's' || lower === 'd') {
+      if (this.keyboardPanEnabled) {
+        this.pressedPanKeys.add(lower);
+        this.transition = null;
+      }
+      return;
+    }
+
+    if (lower === 'c' && this.keyboardPanEnabled) {
       this.resetCamera();
+    }
+  };
+
+  private readonly handleKeyUp = (event: KeyboardEvent): void => {
+    const lower = event.key.toLowerCase();
+    if (lower === 'w' || lower === 'a' || lower === 's' || lower === 'd') {
+      this.pressedPanKeys.delete(lower);
     }
   };
 
@@ -207,6 +252,13 @@ export class SceneManager {
    * Ripristina con animazione fluida la camera alla vista tattica predefinita.
    */
   public resetCamera(duration = 0.42): void {
+    this.pressedPanKeys.clear();
+    // Azzera eventuale inerzia residua dei controlli prima dell'animazione di reset
+    const prevDamping = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = prevDamping;
+
     this.transition = {
       startPos: this.camera.position.clone(),
       endPos: this.defaultCameraPosition.clone(),
@@ -234,6 +286,7 @@ export class SceneManager {
       const delta = Math.min(this.clock.getDelta(), 0.1);
       const elapsed = this.clock.elapsedTime;
 
+      this.updateKeyboardPan(delta);
       this.updateCameraTransition(delta);
       this.controls.update();
       this.clampPanTarget();
@@ -251,6 +304,96 @@ export class SceneManager {
     if (this.animationFrameId !== null) {
       cancelAnimationFrame(this.animationFrameId);
       this.animationFrameId = null;
+    }
+  }
+
+  private updateKeyboardPan(delta: number): void {
+    if (!this.keyboardPanEnabled || this.pressedPanKeys.size === 0) return;
+    if (this.isInputElement(document.activeElement)) {
+      this.pressedPanKeys.clear();
+      return;
+    }
+
+    // Vettore forward e right proiettati sul piano orizzontale XZ
+    this.camera.getWorldDirection(this.panForward);
+    this.panForward.y = 0;
+    if (this.panForward.lengthSq() < 1e-6) {
+      this.panForward.subVectors(this.controls.target, this.camera.position);
+      this.panForward.y = 0;
+    }
+    if (this.panForward.lengthSq() < 1e-6) {
+      this.panForward.set(0, 0, -1);
+    } else {
+      this.panForward.normalize();
+    }
+
+    this.panRight.crossVectors(this.panForward, this.worldUp).normalize();
+
+    this.panMoveDir.set(0, 0, 0);
+    if (this.pressedPanKeys.has('w')) this.panMoveDir.add(this.panForward);
+    if (this.pressedPanKeys.has('s')) this.panMoveDir.sub(this.panForward);
+    if (this.pressedPanKeys.has('d')) this.panMoveDir.add(this.panRight);
+    if (this.pressedPanKeys.has('a')) this.panMoveDir.sub(this.panRight);
+
+    if (this.panMoveDir.lengthSq() < 1e-6) return;
+    this.panMoveDir.normalize();
+
+    const step = this.keyboardPanSpeed * delta;
+    let dx = this.panMoveDir.x * step;
+    let dz = this.panMoveDir.z * step;
+
+    // Clamping morbido vicino ai margini dell'arena sul piano XZ
+    const softMargin = 1.6;
+    if (dx > 0 && this.controls.target.x > this.panBounds.maxX - softMargin) {
+      const ratio = THREE.MathUtils.clamp(
+        (this.panBounds.maxX - this.controls.target.x) / softMargin,
+        0,
+        1,
+      );
+      dx *= ratio;
+    } else if (dx < 0 && this.controls.target.x < this.panBounds.minX + softMargin) {
+      const ratio = THREE.MathUtils.clamp(
+        (this.controls.target.x - this.panBounds.minX) / softMargin,
+        0,
+        1,
+      );
+      dx *= ratio;
+    }
+
+    if (dz > 0 && this.controls.target.z > this.panBounds.maxZ - softMargin) {
+      const ratio = THREE.MathUtils.clamp(
+        (this.panBounds.maxZ - this.controls.target.z) / softMargin,
+        0,
+        1,
+      );
+      dz *= ratio;
+    } else if (dz < 0 && this.controls.target.z < this.panBounds.minZ + softMargin) {
+      const ratio = THREE.MathUtils.clamp(
+        (this.controls.target.z - this.panBounds.minZ) / softMargin,
+        0,
+        1,
+      );
+      dz *= ratio;
+    }
+
+    const nextX = THREE.MathUtils.clamp(
+      this.controls.target.x + dx,
+      this.panBounds.minX,
+      this.panBounds.maxX,
+    );
+    const nextZ = THREE.MathUtils.clamp(
+      this.controls.target.z + dz,
+      this.panBounds.minZ,
+      this.panBounds.maxZ,
+    );
+    const actualDx = nextX - this.controls.target.x;
+    const actualDz = nextZ - this.controls.target.z;
+
+    if (actualDx !== 0 || actualDz !== 0) {
+      this.controls.target.x += actualDx;
+      this.controls.target.z += actualDz;
+      this.camera.position.x += actualDx;
+      this.camera.position.z += actualDz;
     }
   }
 
@@ -300,6 +443,8 @@ export class SceneManager {
 
     this.controls.removeEventListener('start', this.handleControlsStart);
     window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('resize', this.handleResize);
     this.resizeObserver?.disconnect();
 

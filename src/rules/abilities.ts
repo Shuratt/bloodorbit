@@ -6,11 +6,12 @@ import {
   hasLineOfSight,
 } from '../board';
 import type { PathStep } from '../board';
-import { getClassDefinition } from '../entities';
+import { getUnitActiveAbility } from '../entities';
 import type {
   ElevationLevel,
   FlagState,
   GridCoord,
+  MirageDecoy,
   TeamId,
   TileData,
   UnitInstance,
@@ -25,9 +26,9 @@ import {
 } from './combat';
 import {
   MAX_MAG_CANNON_PASS_RANGE,
-  dropCarriedFlag,
   executeFlagPass,
   resolveTileFlagInteraction,
+  triggerMagCatcherOnDroppedFlags,
 } from './flagRules';
 import {
   type RngFn,
@@ -35,10 +36,16 @@ import {
   areAdjacent,
   buildOccupiedCoordsSet,
   chebyshevDistance,
+  computeUnitTurnMovBudget,
+  getDecoyAt,
+  getEffectiveArm,
+  getEffectiveFor,
   getUnitAt,
+  hasPassive,
   isUnitActive,
   isUnitOnField,
   sameCoord,
+  syncCarriedFlagPosition,
   syncUnitElevationFromBoard,
 } from './helpers';
 import { type DodgeCheckResult, resolveDodgeCheck } from './tackleZones';
@@ -55,6 +62,8 @@ export interface MoveExecutionOptions {
   movBudgetOverride?: number;
   /** Permette di eseguire uno spostamento anche se `hasMoved` è già true (es. Scatto Extra). */
   ignoreHasMoved?: boolean;
+  /** Esche olografiche attive sull'arena. */
+  decoys?: ReadonlyArray<MirageDecoy>;
 }
 
 export interface MoveExecutionResult {
@@ -75,6 +84,14 @@ export interface MoveExecutionResult {
   logMessages: string[];
 }
 
+export interface AbilityStruckTarget {
+  unitId: string;
+  preCoord: GridCoord;
+  preElev: ElevationLevel;
+  postCoord: GridCoord;
+  postElev: ElevationLevel;
+}
+
 export interface AbilityExecutionOptions {
   targetUnit?: UnitInstance | null;
   targetCoord?: GridCoord | null;
@@ -82,6 +99,7 @@ export interface AbilityExecutionOptions {
   tectonicMode?: TectonicMode;
   magCannonMode?: MagCannonMode;
   temporaryBarriers?: TemporaryBarrier[];
+  decoys?: MirageDecoy[];
   scores?: Record<TeamId, number>;
   rng?: RngFn;
 }
@@ -93,6 +111,8 @@ export interface AbilityExecutionResult {
   reason?: string;
   boardGeometryChanged: boolean;
   affectedCoords: GridCoord[];
+  struckTargets: AbilityStruckTarget[];
+  swappedTargetId?: string;
   scoredPointByTeam: TeamId | null;
   logMessages: string[];
 }
@@ -100,6 +120,7 @@ export interface AbilityExecutionResult {
 export interface TurnStartSummary {
   recoveredUnits: KoRecoveryEvent[];
   expiredBarriers: GridCoord[];
+  expiredDecoys: GridCoord[];
   logMessages: string[];
 }
 
@@ -122,6 +143,7 @@ export function executeUnitMove(
 ): MoveExecutionResult {
   const startCoord = { ...unit.position };
   const logs: string[] = [];
+  const decoys = options.decoys ?? [];
 
   if (!isUnitOnField(unit)) {
     return {
@@ -164,17 +186,16 @@ export function executeUnitMove(
   }
 
   let stoodUpFirst = false;
-  let availableMov = options.movBudgetOverride ?? unit.stats.mov;
+  let availableMov = options.movBudgetOverride ?? computeUnitTurnMovBudget(units, unit);
 
   if (unit.isKnockedDown) {
+    const turnMov = options.movBudgetOverride ?? computeUnitTurnMovBudget(units, unit);
     const standRes = standUpUnit(unit);
     stoodUpFirst = standRes.stoodUp;
-    availableMov =
-      options.movBudgetOverride !== undefined
-        ? Math.max(0, options.movBudgetOverride - standRes.movCost)
-        : standRes.remainingMov;
+    availableMov = Math.max(0, turnMov - standRes.movCost);
     logs.push(`${unit.name} si rialza da terra (costo ${standRes.movCost} MOV).`);
     if (availableMov <= 0) {
+      unit.hasMoved = true;
       return {
         executed: true,
         stoodUpFirst,
@@ -194,11 +215,12 @@ export function executeUnitMove(
     }
   }
 
-  const occupied = buildOccupiedCoordsSet(units, unit.id);
+  const occupied = buildOccupiedCoordsSet(units, unit.id, decoys);
   const pathResult = findPath(board, startCoord, targetCoord, availableMov, {
     occupiedCoords: occupied,
     rollerBoostUsed: options.rollerBoostUsed,
     preferSafePath: options.preferSafePath,
+    ignoreClimbPenalty: hasPassive(unit, 'feather_step'),
   });
 
   if (!pathResult || pathResult.path.length === 0) {
@@ -238,7 +260,7 @@ export function executeUnitMove(
 
     // Tiro Dodge quando si esce da una casella in Tackle Zone (non su Jump Pad / Warp)
     if (step.moveKind !== 'JUMP_PAD' && step.moveKind !== 'WARP_CONDUIT') {
-      const dodge = resolveDodgeCheck(board, units, unit, prevCoord, step.coord, rng);
+      const dodge = resolveDodgeCheck(board, units, unit, prevCoord, step.coord, rng, decoys);
       if (dodge.triggered) {
         dodgeChecks.push(dodge);
         if (!dodge.success) {
@@ -249,6 +271,11 @@ export function executeUnitMove(
               dropped ? ' lasciando cadere la bandiera!' : '!'
             }`,
           );
+          if (dropped) {
+            const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+            logs.push(...magRes.logMessages);
+            if (magRes.scoredPointByTeam) scoredPointByTeam = magRes.scoredPointByTeam;
+          }
           break;
         }
         logs.push(
@@ -273,6 +300,11 @@ export function executeUnitMove(
       const dmgRes = applyDamageToUnit(unit, step.plasmaDamage, flags, 'Plasma Hazard');
       plasmaDamageTaken += dmgRes.damageDealt;
       logs.push(...dmgRes.logMessages);
+      if (dmgRes.droppedFlag) {
+        const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+        logs.push(...magRes.logMessages);
+        if (magRes.scoredPointByTeam) scoredPointByTeam = magRes.scoredPointByTeam;
+      }
       if (dmgRes.triggeredKO) {
         triggeredKO = true;
         break;
@@ -287,6 +319,11 @@ export function executeUnitMove(
         `caduta -${step.fallDistance}`,
       );
       logs.push(...fallRes.logMessages);
+      if (fallRes.droppedFlag) {
+        const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+        logs.push(...magRes.logMessages);
+        if (magRes.scoredPointByTeam) scoredPointByTeam = magRes.scoredPointByTeam;
+      }
       if (fallRes.triggeredKO) {
         triggeredKO = true;
         break;
@@ -296,6 +333,11 @@ export function executeUnitMove(
         logs.push(
           `${unit.name} subisce Knockdown da caduta${dropped ? ' e perde la bandiera!' : '.'}`,
         );
+        if (dropped) {
+          const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+          logs.push(...magRes.logMessages);
+          if (magRes.scoredPointByTeam) scoredPointByTeam = magRes.scoredPointByTeam;
+        }
         break;
       }
     }
@@ -351,6 +393,7 @@ function hasClearStraightPath(
   units: ReadonlyArray<UnitInstance>,
   from: GridCoord,
   to: GridCoord,
+  decoys: ReadonlyArray<MirageDecoy> = [],
 ): boolean {
   const dx = Math.sign(to.x - from.x);
   const dz = Math.sign(to.z - from.z);
@@ -361,6 +404,7 @@ function hasClearStraightPath(
     const tile = getTile(board, mid);
     if (!tile || tile.hasPillar) return false;
     if (getUnitAt(units, mid)) return false;
+    if (getDecoyAt(decoys, mid)) return false;
   }
   return true;
 }
@@ -371,6 +415,7 @@ function findBestDiveLandingTile(
   attacker: UnitInstance,
   target: UnitInstance,
   preferredCoord?: GridCoord | null,
+  decoys: ReadonlyArray<MirageDecoy> = [],
 ): TileData | null {
   const isValidLanding = (coord: GridCoord): TileData | null => {
     const tile = getTile(board, coord);
@@ -378,6 +423,7 @@ function findBestDiveLandingTile(
     if (!areAdjacent(coord, target.position)) return null;
     const occupant = getUnitAt(units, coord);
     if (occupant && occupant.id !== attacker.id) return null;
+    if (getDecoyAt(decoys, coord)) return null;
     return tile;
   };
 
@@ -409,23 +455,23 @@ function findBestDiveLandingTile(
 }
 
 /**
- * Calcola le coordinate valide bersagliabili dall'abilità attiva di `caster`.
+ * Calcola le coordinate valide bersagliabili dall'abilità attiva specifica di `caster`.
  */
 export function getAbilityValidTargets(
   board: TileData[][],
   units: ReadonlyArray<UnitInstance>,
   flags: Record<TeamId, FlagState>,
   caster: UnitInstance,
+  decoys: ReadonlyArray<MirageDecoy> = [],
 ): GridCoord[] {
-  const classDef = getClassDefinition(caster.classId);
-  const ability = classDef.activeAbility;
+  const ability = getUnitActiveAbility(caster);
   if (!isUnitActive(caster) || caster.hasActed) return [];
   if ((caster.cooldowns[ability.id] ?? 0) > 0) return [];
 
   const targets: GridCoord[] = [];
 
-  switch (caster.classId) {
-    case 'CYBER_ORC_ENFORCER': {
+  switch (ability.id) {
+    case 'hydraulic_slam': {
       for (const unit of units) {
         if (unit.team === caster.team || !isUnitOnField(unit)) continue;
         if (
@@ -438,7 +484,21 @@ export function getAbilityValidTargets(
       break;
     }
 
-    case 'NEON_ELF_STRIKER': {
+    case 'seismic_stomp': {
+      const hasEnemy = units.some(
+        (unit) =>
+          unit.team !== caster.team &&
+          isUnitOnField(unit) &&
+          unit.elevation === caster.elevation &&
+          areAdjacent(caster.position, unit.position),
+      );
+      if (hasEnemy) {
+        targets.push({ ...caster.position });
+      }
+      break;
+    }
+
+    case 'blink_skate': {
       for (const row of board) {
         for (const tile of row) {
           if (tile.hasPillar) continue;
@@ -446,19 +506,25 @@ export function getAbilityValidTargets(
           if (chebyshevDistance(caster.position, tile.coord) > ability.range) continue;
           if (tile.elevation - caster.elevation > 2) continue;
           if (getUnitAt(units, tile.coord)) continue;
+          if (getDecoyAt(decoys, tile.coord)) continue;
           targets.push({ ...tile.coord });
         }
       }
       break;
     }
 
-    case 'TECHNOMANCER_WEAVER': {
+    case 'mirage_decoy': {
+      targets.push({ ...caster.position });
+      break;
+    }
+
+    case 'tectonic_holo_block': {
       for (const row of board) {
         for (const tile of row) {
           if (tile.hasPillar || tile.flagBaseTeam) continue;
           if (chebyshevDistance(caster.position, tile.coord) > ability.range) continue;
           if (getUnitAt(units, tile.coord)) continue;
-          // Non chiudere la casella di una bandiera a terra
+          if (getDecoyAt(decoys, tile.coord)) continue;
           const hasDroppedFlag =
             (flags.PLAYER.status === 'DROPPED' && sameCoord(flags.PLAYER.position, tile.coord)) ||
             (flags.AI.status === 'DROPPED' && sameCoord(flags.AI.position, tile.coord));
@@ -469,45 +535,74 @@ export function getAbilityValidTargets(
       break;
     }
 
-    case 'CHROME_DWARF_WARDEN': {
+    case 'gravity_grapple': {
       for (const unit of units) {
         if (unit.team === caster.team || !isUnitOnField(unit)) continue;
         const dist = chebyshevDistance(caster.position, unit.position);
         if (dist < 2 || dist > ability.range) continue;
         if (!isStraightLine(caster.position, unit.position)) continue;
-        if (!hasClearStraightPath(board, units, caster.position, unit.position)) continue;
+        if (!hasClearStraightPath(board, units, caster.position, unit.position, decoys)) continue;
+        if (!hasLineOfSight(board, caster.position, unit.position)) continue;
+        const dx = Math.sign(unit.position.x - caster.position.x);
+        const dz = Math.sign(unit.position.z - caster.position.z);
+        const pullDest: GridCoord = { x: caster.position.x + dx, z: caster.position.z + dz };
+        const pullTile = getTile(board, pullDest);
+        if (!pullTile || pullTile.hasPillar || getUnitAt(units, pullDest) || getDecoyAt(decoys, pullDest)) {
+          continue;
+        }
+        targets.push({ ...unit.position });
+      }
+      break;
+    }
+
+    case 'sky_dive_tackle': {
+      for (const unit of units) {
+        if (unit.team === caster.team || !isUnitOnField(unit)) continue;
+        if (chebyshevDistance(caster.position, unit.position) > ability.range) continue;
+        if (findBestDiveLandingTile(board, units, caster, unit, null, decoys)) {
+          targets.push({ ...unit.position });
+        }
+      }
+      break;
+    }
+
+    case 'photon_lance': {
+      for (const unit of units) {
+        if (unit.team === caster.team || !isUnitOnField(unit)) continue;
+        const dist = chebyshevDistance(caster.position, unit.position);
+        if (dist < 1 || dist > ability.range) continue;
+        if (!isStraightLine(caster.position, unit.position)) continue;
+        if (!hasClearStraightPath(board, units, caster.position, unit.position, decoys)) continue;
         if (!hasLineOfSight(board, caster.position, unit.position)) continue;
         targets.push({ ...unit.position });
       }
       break;
     }
 
-    case 'VALKYRIE_JET_BLITZER': {
+    case 'mag_cannon_pass': {
+      if (!caster.hasFlag) break;
       for (const unit of units) {
-        if (unit.team === caster.team || !isUnitOnField(unit)) continue;
-        if (chebyshevDistance(caster.position, unit.position) > ability.range) continue;
-        if (findBestDiveLandingTile(board, units, caster, unit)) {
+        if (unit.team !== caster.team || unit.id === caster.id || !isUnitActive(unit)) continue;
+        if (unit.hasFlag) continue;
+        const dist = chebyshevDistance(caster.position, unit.position);
+        if (
+          dist <= MAX_MAG_CANNON_PASS_RANGE &&
+          (dist <= 1 || hasLineOfSight(board, caster.position, unit.position))
+        ) {
           targets.push({ ...unit.position });
         }
       }
       break;
     }
 
-    case 'SYNTH_GOBLIN_QB': {
+    case 'phase_swap': {
       for (const unit of units) {
-        if (unit.team !== caster.team || unit.id === caster.id || !isUnitActive(unit)) continue;
+        if (unit.id === caster.id || !isUnitOnField(unit)) continue;
         const dist = chebyshevDistance(caster.position, unit.position);
-        if (caster.hasFlag) {
-          if (
-            !unit.hasFlag &&
-            dist <= MAX_MAG_CANNON_PASS_RANGE &&
-            (dist <= 1 || hasLineOfSight(board, caster.position, unit.position))
-          ) {
-            targets.push({ ...unit.position });
-          }
-        } else if (dist <= 3) {
-          targets.push({ ...unit.position });
-        }
+        if (dist < 1 || dist > ability.range) continue;
+        if (unit.team !== caster.team && unit.hasFlag) continue;
+        if (dist > 1 && !hasLineOfSight(board, caster.position, unit.position)) continue;
+        targets.push({ ...unit.position });
       }
       break;
     }
@@ -517,7 +612,7 @@ export function getAbilityValidTargets(
 }
 
 /**
- * Esegue l'abilità attiva di classe di `caster`, aggiornando cooldown, board e stato CTF.
+ * Esegue l'abilità attiva specifica di `caster`, aggiornando cooldown, board, esche e stato CTF.
  */
 export function executeAbility(
   board: TileData[][],
@@ -526,9 +621,9 @@ export function executeAbility(
   caster: UnitInstance,
   options: AbilityExecutionOptions = {},
 ): AbilityExecutionResult {
-  const classDef = getClassDefinition(caster.classId);
-  const ability = classDef.activeAbility;
+  const ability = getUnitActiveAbility(caster);
   const logs: string[] = [];
+  const decoys = options.decoys ?? [];
 
   const fail = (reason: string): AbilityExecutionResult => ({
     executed: false,
@@ -537,6 +632,7 @@ export function executeAbility(
     reason,
     boardGeometryChanged: false,
     affectedCoords: [],
+    struckTargets: [],
     scoredPointByTeam: null,
     logMessages: [reason],
   });
@@ -555,8 +651,8 @@ export function executeAbility(
     options.targetUnit ??
     (options.targetCoord ? getUnitAt(units, options.targetCoord) : null);
 
-  switch (caster.classId) {
-    case 'CYBER_ORC_ENFORCER': {
+  switch (ability.id) {
+    case 'hydraulic_slam': {
       if (!targetUnit || targetUnit.team === caster.team || !isUnitOnField(targetUnit)) {
         return fail('Seleziona un nemico adiacente per Hydraulic Slam.');
       }
@@ -564,21 +660,34 @@ export function executeAbility(
         return fail('Hydraulic Slam richiede un bersaglio adiacente.');
       }
 
+      const preTargetCoord = { ...targetUnit.position };
+      const preTargetElev = targetUnit.elevation;
+
       caster.hasActed = true;
       caster.cooldowns[ability.id] = ability.cooldown;
 
       const slamDmg = Math.max(
         2,
-        3 + Math.floor(caster.stats.for / 2) - Math.floor(targetUnit.stats.arm / 2),
+        3 + Math.floor(getEffectiveFor(caster, flags) / 2) - Math.floor(getEffectiveArm(targetUnit) / 2),
       );
       const dmgRes = applyDamageToUnit(targetUnit, slamDmg, flags, 'Hydraulic Slam');
       logs.push(...dmgRes.logMessages);
 
-      let scoredPointByTeam: TeamId | null = null;
+      if (hasPassive(targetUnit, 'reactive_plating') && isUnitOnField(caster)) {
+        const reflectRes = applyDamageToUnit(
+          caster,
+          1,
+          flags,
+          `Reactive Plating di ${targetUnit.name}`,
+        );
+        logs.push(...reflectRes.logMessages);
+      }
+
       if (isUnitOnField(targetUnit)) {
         const pushRes = pushUnit(board, units, flags, targetUnit, caster.position, {
           stepsCount: 2,
-          attackerEffectiveFor: caster.stats.for + 2,
+          attackerEffectiveFor: getEffectiveFor(caster, flags) + 2,
+          decoys,
         });
         logs.push(...pushRes.logMessages);
 
@@ -592,22 +701,111 @@ export function executeAbility(
         }
       }
 
+      const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+      logs.push(...magRes.logMessages);
+
       return {
         executed: true,
         abilityId: ability.id,
         abilityName: ability.name,
         boardGeometryChanged: false,
         affectedCoords: [{ ...targetUnit.position }],
+        struckTargets: [
+          {
+            unitId: targetUnit.id,
+            preCoord: preTargetCoord,
+            preElev: preTargetElev,
+            postCoord: { ...targetUnit.position },
+            postElev: targetUnit.elevation,
+          },
+        ],
+        scoredPointByTeam: magRes.scoredPointByTeam,
+        logMessages: logs,
+      };
+    }
+
+    case 'seismic_stomp': {
+      const enemies = units.filter(
+        (u) =>
+          u.team !== caster.team &&
+          isUnitOnField(u) &&
+          u.elevation === caster.elevation &&
+          areAdjacent(caster.position, u.position),
+      );
+      if (enemies.length === 0) {
+        return fail('Nessun nemico adiacente alla stessa quota per Seismic Stomp.');
+      }
+
+      caster.hasActed = true;
+      caster.cooldowns[ability.id] = ability.cooldown;
+      logs.push(`${caster.name} scatena Seismic Stomp travolgendo ${enemies.length} nemici!`);
+
+      const affectedCoords: GridCoord[] = [];
+      const struckTargets: AbilityStruckTarget[] = [];
+      let scoredPointByTeam: TeamId | null = null;
+      const casterEffectiveFor = getEffectiveFor(caster, flags);
+
+      for (const enemy of enemies) {
+        const preCoord = { ...enemy.position };
+        const preElev = enemy.elevation;
+        const stompDmg = Math.max(
+          1,
+          2 + Math.floor(casterEffectiveFor / 3) - Math.floor(getEffectiveArm(enemy) / 2),
+        );
+
+        const dmgRes = applyDamageToUnit(enemy, stompDmg, flags, 'Seismic Stomp');
+        logs.push(...dmgRes.logMessages);
+
+        if (isUnitOnField(enemy)) {
+          const pushRes = pushUnit(board, units, flags, enemy, caster.position, {
+            stepsCount: 1,
+            attackerEffectiveFor: casterEffectiveFor,
+            decoys,
+          });
+          logs.push(...pushRes.logMessages);
+
+          if (isUnitActive(enemy)) {
+            const flagRes = resolveTileFlagInteraction(board, enemy, flags, options.scores);
+            logs.push(...flagRes.logMessages);
+            if (flagRes.scoredPointByTeam) {
+              scoredPointByTeam = flagRes.scoredPointByTeam;
+            }
+          }
+        }
+
+        affectedCoords.push({ ...enemy.position });
+        struckTargets.push({
+          unitId: enemy.id,
+          preCoord,
+          preElev,
+          postCoord: { ...enemy.position },
+          postElev: enemy.elevation,
+        });
+      }
+
+      const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+      logs.push(...magRes.logMessages);
+      if (magRes.scoredPointByTeam && !scoredPointByTeam) {
+        scoredPointByTeam = magRes.scoredPointByTeam;
+      }
+
+      return {
+        executed: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        boardGeometryChanged: false,
+        affectedCoords,
+        struckTargets,
         scoredPointByTeam,
         logMessages: logs,
       };
     }
 
-    case 'NEON_ELF_STRIKER': {
+    case 'blink_skate': {
       const dest = options.targetCoord;
       if (!dest) return fail('Specifica una casella valida per Blink-Skate.');
       const destTile = getTile(board, dest);
-      if (!destTile || destTile.hasPillar || getUnitAt(units, dest)) {
+      if (!destTile || destTile.hasPillar || getUnitAt(units, dest) || getDecoyAt(decoys, dest)) {
         return fail('La casella di arrivo deve essere libera.');
       }
       if (
@@ -624,10 +822,12 @@ export function executeAbility(
       caster.cooldowns[ability.id] = ability.cooldown;
       caster.position = { ...dest };
       caster.elevation = destTile.elevation;
+      syncCarriedFlagPosition(caster, flags);
       logs.push(
         `${caster.name} esegue Blink-Skate su (${dest.x}, ${dest.z}) ignorando le Tackle Zones!`,
       );
 
+      let scoredPointByTeam: TeamId | null = null;
       if (destTile.specialZone === 'PLASMA_HAZARD') {
         const plasmaRes = applyDamageToUnit(
           caster,
@@ -638,8 +838,17 @@ export function executeAbility(
         logs.push(...plasmaRes.logMessages);
       }
 
-      const flagRes = resolveTileFlagInteraction(board, caster, flags, options.scores);
-      logs.push(...flagRes.logMessages);
+      if (isUnitActive(caster)) {
+        const flagRes = resolveTileFlagInteraction(board, caster, flags, options.scores);
+        logs.push(...flagRes.logMessages);
+        scoredPointByTeam = flagRes.scoredPointByTeam;
+      }
+
+      const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+      logs.push(...magRes.logMessages);
+      if (magRes.scoredPointByTeam && !scoredPointByTeam) {
+        scoredPointByTeam = magRes.scoredPointByTeam;
+      }
 
       return {
         executed: true,
@@ -647,16 +856,47 @@ export function executeAbility(
         abilityName: ability.name,
         boardGeometryChanged: false,
         affectedCoords: [{ ...dest }],
-        scoredPointByTeam: flagRes.scoredPointByTeam,
+        struckTargets: [],
+        scoredPointByTeam,
         logMessages: logs,
       };
     }
 
-    case 'TECHNOMANCER_WEAVER': {
+    case 'mirage_decoy': {
+      caster.hasActed = true;
+      caster.cooldowns[ability.id] = ability.cooldown;
+      caster.ignoreTackleZones = true;
+
+      options.decoys?.push({
+        id: `decoy-${caster.id}-${Date.now()}`,
+        ownerTeam: caster.team,
+        ownerUnitId: caster.id,
+        coord: { ...caster.position },
+        elevation: caster.elevation,
+        remainingTurns: 1,
+      });
+
+      logs.push(
+        `${caster.name} attiva Mirage Decoy su (${caster.position.x}, ${caster.position.z}): ignora le Tackle Zones e lascia un ologramma esca per 1 turno!`,
+      );
+
+      return {
+        executed: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        boardGeometryChanged: false,
+        affectedCoords: [{ ...caster.position }],
+        struckTargets: [],
+        scoredPointByTeam: null,
+        logMessages: logs,
+      };
+    }
+
+    case 'tectonic_holo_block': {
       const dest = options.targetCoord;
       if (!dest) return fail('Specifica una casella libera entro raggio 3.');
       const tile = getTile(board, dest);
-      if (!tile || tile.hasPillar || tile.flagBaseTeam || getUnitAt(units, dest)) {
+      if (!tile || tile.hasPillar || tile.flagBaseTeam || getUnitAt(units, dest) || getDecoyAt(decoys, dest)) {
         return fail('Casella non valida per Tectonic Holo-Block.');
       }
       if (chebyshevDistance(caster.position, dest) > ability.range) {
@@ -710,12 +950,13 @@ export function executeAbility(
         abilityName: ability.name,
         boardGeometryChanged: true,
         affectedCoords: [{ ...dest }],
+        struckTargets: [],
         scoredPointByTeam: null,
         logMessages: logs,
       };
     }
 
-    case 'CHROME_DWARF_WARDEN': {
+    case 'gravity_grapple': {
       if (!targetUnit || targetUnit.team === caster.team || !isUnitOnField(targetUnit)) {
         return fail('Seleziona un nemico in linea retta entro 4 caselle.');
       }
@@ -726,8 +967,8 @@ export function executeAbility(
       if (!isStraightLine(caster.position, targetUnit.position)) {
         return fail('Gravity Grapple richiede una linea retta ortogonale o diagonale.');
       }
-      if (!hasClearStraightPath(board, units, caster.position, targetUnit.position)) {
-        return fail('Traiettoria ostruita da pilastri o altre unità.');
+      if (!hasClearStraightPath(board, units, caster.position, targetUnit.position, decoys)) {
+        return fail('Traiettoria ostruita da pilastri, esche o altre unità.');
       }
       if (!hasLineOfSight(board, caster.position, targetUnit.position)) {
         return fail('Linea di Vista ostruita per Gravity Grapple.');
@@ -737,16 +978,19 @@ export function executeAbility(
       const dz = Math.sign(targetUnit.position.z - caster.position.z);
       const pullDest: GridCoord = { x: caster.position.x + dx, z: caster.position.z + dz };
       const destTile = getTile(board, pullDest);
-      if (!destTile || destTile.hasPillar || getUnitAt(units, pullDest)) {
+      if (!destTile || destTile.hasPillar || getUnitAt(units, pullDest) || getDecoyAt(decoys, pullDest)) {
         return fail('Casella adiacente di arrivo non disponibile.');
       }
+
+      const preTargetCoord = { ...targetUnit.position };
+      const preTargetElev = targetUnit.elevation;
 
       caster.hasActed = true;
       caster.cooldowns[ability.id] = ability.cooldown;
 
       if (
-        targetUnit.classId === 'CYBER_ORC_ENFORCER' &&
-        caster.stats.for < targetUnit.stats.for
+        hasPassive(targetUnit, 'heavy_chassis') &&
+        getEffectiveFor(caster, flags) < getEffectiveFor(targetUnit, flags)
       ) {
         logs.push(
           `${targetUnit.name} ancora i piedi con Heavy Chassis e resiste a Gravity Grapple!`,
@@ -757,6 +1001,7 @@ export function executeAbility(
           abilityName: ability.name,
           boardGeometryChanged: false,
           affectedCoords: [{ ...targetUnit.position }],
+          struckTargets: [],
           scoredPointByTeam: null,
           logMessages: logs,
         };
@@ -765,6 +1010,7 @@ export function executeAbility(
       const prevElev = targetUnit.elevation;
       targetUnit.position = { ...pullDest };
       syncUnitElevationFromBoard(board, targetUnit);
+      syncCarriedFlagPosition(targetUnit, flags);
       logs.push(
         `${caster.name} aggancia ${targetUnit.name} con Gravity Grapple e lo trascina in (${pullDest.x}, ${pullDest.z})!`,
       );
@@ -785,10 +1031,20 @@ export function executeAbility(
         logs.push(...plasmaRes.logMessages);
       }
 
+      let scoredPointByTeam: TeamId | null = null;
       const flagRes = isUnitActive(targetUnit)
         ? resolveTileFlagInteraction(board, targetUnit, flags, options.scores)
         : null;
-      if (flagRes) logs.push(...flagRes.logMessages);
+      if (flagRes) {
+        logs.push(...flagRes.logMessages);
+        if (flagRes.scoredPointByTeam) scoredPointByTeam = flagRes.scoredPointByTeam;
+      }
+
+      const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+      logs.push(...magRes.logMessages);
+      if (magRes.scoredPointByTeam && !scoredPointByTeam) {
+        scoredPointByTeam = magRes.scoredPointByTeam;
+      }
 
       return {
         executed: true,
@@ -796,12 +1052,21 @@ export function executeAbility(
         abilityName: ability.name,
         boardGeometryChanged: false,
         affectedCoords: [{ ...pullDest }],
-        scoredPointByTeam: flagRes?.scoredPointByTeam ?? null,
+        struckTargets: [
+          {
+            unitId: targetUnit.id,
+            preCoord: preTargetCoord,
+            preElev: preTargetElev,
+            postCoord: { ...targetUnit.position },
+            postElev: targetUnit.elevation,
+          },
+        ],
+        scoredPointByTeam,
         logMessages: logs,
       };
     }
 
-    case 'VALKYRIE_JET_BLITZER': {
+    case 'sky_dive_tackle': {
       if (!targetUnit || targetUnit.team === caster.team || !isUnitOnField(targetUnit)) {
         return fail('Seleziona un nemico entro 3 caselle per Sky-Dive Tackle.');
       }
@@ -815,24 +1080,30 @@ export function executeAbility(
         caster,
         targetUnit,
         options.landingCoord,
+        decoys,
       );
       if (!landingTile) {
         return fail('Nessuna casella di atterraggio libera adiacente al bersaglio.');
       }
 
       const startElev = caster.elevation;
+      const preTargetCoord = { ...targetUnit.position };
+      const preTargetElev = targetUnit.elevation;
+
       caster.hasActed = true;
       caster.cooldowns[ability.id] = ability.cooldown;
       caster.position = { ...landingTile.coord };
       caster.elevation = landingTile.elevation;
+      syncCarriedFlagPosition(caster, flags);
 
       const aerialBonus =
-        startElev > targetUnit.elevation || landingTile.elevation > targetUnit.elevation
+        hasPassive(caster, 'aerial_superiority') &&
+        (startElev > targetUnit.elevation || landingTile.elevation > targetUnit.elevation)
           ? 2
           : 0;
       const dmg = Math.max(
         1,
-        3 + aerialBonus - Math.floor(targetUnit.stats.arm / 2),
+        3 + aerialBonus - Math.floor(getEffectiveArm(targetUnit) / 2),
       );
 
       logs.push(
@@ -841,6 +1112,16 @@ export function executeAbility(
 
       const dmgRes = applyDamageToUnit(targetUnit, dmg, flags, 'Sky-Dive Tackle');
       logs.push(...dmgRes.logMessages);
+
+      if (hasPassive(targetUnit, 'reactive_plating') && isUnitOnField(caster)) {
+        const reflectRes = applyDamageToUnit(
+          caster,
+          1,
+          flags,
+          `Reactive Plating di ${targetUnit.name}`,
+        );
+        logs.push(...reflectRes.logMessages);
+      }
 
       if (isUnitOnField(targetUnit)) {
         const hadFlag = targetUnit.hasFlag;
@@ -853,7 +1134,7 @@ export function executeAbility(
       }
 
       let scoredPointByTeam: TeamId | null = null;
-      if (landingTile.specialZone === 'PLASMA_HAZARD') {
+      if (isUnitOnField(caster) && landingTile.specialZone === 'PLASMA_HAZARD') {
         const plasmaRes = applyDamageToUnit(
           caster,
           SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3,
@@ -868,18 +1149,117 @@ export function executeAbility(
         scoredPointByTeam = flagRes.scoredPointByTeam;
       }
 
+      const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+      logs.push(...magRes.logMessages);
+      if (magRes.scoredPointByTeam && !scoredPointByTeam) {
+        scoredPointByTeam = magRes.scoredPointByTeam;
+      }
+
       return {
         executed: true,
         abilityId: ability.id,
         abilityName: ability.name,
         boardGeometryChanged: false,
         affectedCoords: [{ ...landingTile.coord }, { ...targetUnit.position }],
+        struckTargets: [
+          {
+            unitId: targetUnit.id,
+            preCoord: preTargetCoord,
+            preElev: preTargetElev,
+            postCoord: { ...targetUnit.position },
+            postElev: targetUnit.elevation,
+          },
+        ],
         scoredPointByTeam,
         logMessages: logs,
       };
     }
 
-    case 'SYNTH_GOBLIN_QB': {
+    case 'photon_lance': {
+      if (!targetUnit || targetUnit.team === caster.team || !isUnitOnField(targetUnit)) {
+        return fail('Seleziona un nemico in linea retta entro 4 caselle per Photon Lance.');
+      }
+      const dist = chebyshevDistance(caster.position, targetUnit.position);
+      if (dist < 1 || dist > ability.range) {
+        return fail('Bersaglio fuori portata per Photon Lance (max 4 caselle).');
+      }
+      if (!isStraightLine(caster.position, targetUnit.position)) {
+        return fail('Photon Lance richiede una traiettoria in linea retta.');
+      }
+      if (!hasClearStraightPath(board, units, caster.position, targetUnit.position, decoys)) {
+        return fail('Traiettoria ostruita da pilastri, esche o altre unità.');
+      }
+      if (!hasLineOfSight(board, caster.position, targetUnit.position)) {
+        return fail('Linea di Vista ostruita per Photon Lance.');
+      }
+
+      const preTargetCoord = { ...targetUnit.position };
+      const preTargetElev = targetUnit.elevation;
+
+      caster.hasActed = true;
+      caster.cooldowns[ability.id] = ability.cooldown;
+
+      const highGroundBonus = caster.elevation > targetUnit.elevation ? 1 : 0;
+      const dmg = Math.max(
+        2,
+        3 + highGroundBonus - Math.floor(getEffectiveArm(targetUnit) / 2),
+      );
+
+      logs.push(`${caster.name} scaglia Photon Lance contro ${targetUnit.name}!`);
+      const dmgRes = applyDamageToUnit(targetUnit, dmg, flags, 'Photon Lance');
+      logs.push(...dmgRes.logMessages);
+
+      let scoredPointByTeam: TeamId | null = null;
+      if (isUnitOnField(targetUnit)) {
+        targetUnit.movPenalty = Math.max(targetUnit.movPenalty ?? 0, 2);
+        logs.push(`${targetUnit.name} subisce -2 MOV per 1 turno.`);
+
+        const pushRes = pushUnit(board, units, flags, targetUnit, caster.position, {
+          stepsCount: 1,
+          attackerEffectiveFor: getEffectiveFor(caster, flags),
+          decoys,
+        });
+        logs.push(...pushRes.logMessages);
+
+        if (isUnitActive(targetUnit)) {
+          const flagRes = resolveTileFlagInteraction(board, targetUnit, flags, options.scores);
+          logs.push(...flagRes.logMessages);
+          if (flagRes.scoredPointByTeam) {
+            scoredPointByTeam = flagRes.scoredPointByTeam;
+          }
+        }
+      }
+
+      const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+      logs.push(...magRes.logMessages);
+      if (magRes.scoredPointByTeam && !scoredPointByTeam) {
+        scoredPointByTeam = magRes.scoredPointByTeam;
+      }
+
+      return {
+        executed: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        boardGeometryChanged: false,
+        affectedCoords: [{ ...targetUnit.position }],
+        struckTargets: [
+          {
+            unitId: targetUnit.id,
+            preCoord: preTargetCoord,
+            preElev: preTargetElev,
+            postCoord: { ...targetUnit.position },
+            postElev: targetUnit.elevation,
+          },
+        ],
+        scoredPointByTeam,
+        logMessages: logs,
+      };
+    }
+
+    case 'mag_cannon_pass': {
+      if (!caster.hasFlag) {
+        return fail('Devi trasportare la bandiera per effettuare un Mag-Cannon Pass.');
+      }
       if (!targetUnit || targetUnit.team !== caster.team || targetUnit.id === caster.id) {
         return fail('Seleziona un alleato valido per Mag-Cannon Pass.');
       }
@@ -887,41 +1267,45 @@ export function executeAbility(
         return fail('L’alleato bersaglio deve essere attivo e non atterrato.');
       }
 
-      const mode: MagCannonMode =
-        options.magCannonMode ?? (caster.hasFlag ? 'LONG_PASS' : 'POSITION_SWAP');
+      const passRes = executeFlagPass(board, units, flags, caster, targetUnit, {
+        ignoreDistancePenalty: true,
+        maxRange: MAX_MAG_CANNON_PASS_RANGE,
+        scores: options.scores,
+        rng: options.rng,
+        consumeAction: true,
+        decoys,
+      });
 
-      if (mode === 'LONG_PASS') {
-        if (!caster.hasFlag) {
-          return fail('Devi trasportare la bandiera per effettuare un Mag-Cannon Pass.');
-        }
-
-        const passRes = executeFlagPass(board, units, flags, caster, targetUnit, {
-          ignoreDistancePenalty: true,
-          maxRange: MAX_MAG_CANNON_PASS_RANGE,
-          scores: options.scores,
-          rng: options.rng,
-          consumeAction: true,
-        });
-
-        if (!passRes.executed) {
-          return fail(passRes.reason ?? 'Passaggio Mag-Cannon non valido.');
-        }
-
-        caster.cooldowns[ability.id] = ability.cooldown;
-        return {
-          executed: true,
-          abilityId: ability.id,
-          abilityName: ability.name,
-          boardGeometryChanged: false,
-          affectedCoords: [{ ...targetUnit.position }],
-          scoredPointByTeam: passRes.scoredPointByTeam,
-          logMessages: passRes.logMessages,
-        };
+      if (!passRes.executed) {
+        return fail(passRes.reason ?? 'Passaggio Mag-Cannon non valido.');
       }
 
-      // Modalità scambio posizione con alleato entro 3 caselle
-      if (chebyshevDistance(caster.position, targetUnit.position) > 3) {
-        return fail('Lo scambio posizione richiede un alleato entro 3 caselle.');
+      caster.cooldowns[ability.id] = ability.cooldown;
+      return {
+        executed: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        boardGeometryChanged: false,
+        affectedCoords: [{ ...targetUnit.position }],
+        struckTargets: [],
+        scoredPointByTeam: passRes.scoredPointByTeam,
+        logMessages: passRes.logMessages,
+      };
+    }
+
+    case 'phase_swap': {
+      if (!targetUnit || targetUnit.id === caster.id || !isUnitOnField(targetUnit)) {
+        return fail('Seleziona un alleato o un nemico non-Portatore entro 4 caselle.');
+      }
+      const dist = chebyshevDistance(caster.position, targetUnit.position);
+      if (dist < 1 || dist > ability.range) {
+        return fail('Bersaglio fuori portata per Phase Swap (max 4 caselle).');
+      }
+      if (targetUnit.team !== caster.team && targetUnit.hasFlag) {
+        return fail('Phase Swap non può bersagliare un nemico che trasporta la bandiera.');
+      }
+      if (dist > 1 && !hasLineOfSight(board, caster.position, targetUnit.position)) {
+        return fail('Linea di Vista ostruita per Phase Swap.');
       }
 
       caster.hasActed = true;
@@ -934,17 +1318,45 @@ export function executeAbility(
       targetUnit.position = casterPos;
       targetUnit.elevation = casterElev;
 
-      logs.push(
-        `${caster.name} attiva Mag-Cannon Swap e scambia posizione con ${targetUnit.name}!`,
-      );
+      syncCarriedFlagPosition(caster, flags);
+      syncCarriedFlagPosition(targetUnit, flags);
+
+      if (targetUnit.team === caster.team) {
+        targetUnit.armBonus = Math.max(targetUnit.armBonus ?? 0, 1);
+        logs.push(
+          `${caster.name} attiva Phase Swap scambiandosi con ${targetUnit.name} (+1 ARM per 1 turno)!`,
+        );
+      } else {
+        logs.push(
+          `${caster.name} attiva Phase Swap e scambia posizione con il nemico ${targetUnit.name}!`,
+        );
+      }
 
       let scoredPointByTeam: TeamId | null = null;
       for (const moved of [caster, targetUnit]) {
-        const res = resolveTileFlagInteraction(board, moved, flags, options.scores);
-        logs.push(...res.logMessages);
-        if (res.scoredPointByTeam) {
-          scoredPointByTeam = res.scoredPointByTeam;
+        const landedTile = getTile(board, moved.position);
+        if (landedTile?.specialZone === 'PLASMA_HAZARD' && isUnitOnField(moved)) {
+          const plasmaRes = applyDamageToUnit(
+            moved,
+            SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3,
+            flags,
+            'Plasma Hazard',
+          );
+          logs.push(...plasmaRes.logMessages);
         }
+        if (isUnitActive(moved)) {
+          const res = resolveTileFlagInteraction(board, moved, flags, options.scores);
+          logs.push(...res.logMessages);
+          if (res.scoredPointByTeam) {
+            scoredPointByTeam = res.scoredPointByTeam;
+          }
+        }
+      }
+
+      const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+      logs.push(...magRes.logMessages);
+      if (magRes.scoredPointByTeam && !scoredPointByTeam) {
+        scoredPointByTeam = magRes.scoredPointByTeam;
       }
 
       return {
@@ -953,14 +1365,16 @@ export function executeAbility(
         abilityName: ability.name,
         boardGeometryChanged: false,
         affectedCoords: [{ ...caster.position }, { ...targetUnit.position }],
+        struckTargets: [],
+        swappedTargetId: targetUnit.id,
         scoredPointByTeam,
         logMessages: logs,
       };
     }
-  }
 
-  // Fallback difensivo per eventuale uso diretto di dropCarriedFlag
-  void dropCarriedFlag;
+    default:
+      return fail(`Abilità sconosciuta: ${ability.id}`);
+  }
 }
 
 /**
@@ -990,7 +1404,28 @@ export function tickTemporaryBarriers(
 }
 
 /**
- * Esegue l'inizio turno per `team`: decrementa cooldown, aggiorna barriere temporanee,
+ * Aggiorna la durata delle esche olografiche (`MirageDecoy`) rimuovendo quelle scadute.
+ */
+export function tickMirageDecoys(
+  decoys: MirageDecoy[],
+  ownerTeam?: TeamId,
+): GridCoord[] {
+  const expired: GridCoord[] = [];
+  for (let i = decoys.length - 1; i >= 0; i--) {
+    const decoy = decoys[i]!;
+    if (ownerTeam && decoy.ownerTeam !== ownerTeam) continue;
+
+    decoy.remainingTurns -= 1;
+    if (decoy.remainingTurns <= 0) {
+      expired.push({ ...decoy.coord });
+      decoys.splice(i, 1);
+    }
+  }
+  return expired;
+}
+
+/**
+ * Esegue l'inizio turno per `team`: decrementa cooldown, aggiorna barriere ed esche temporanee,
  * gestisce il rientro da KO Temporaneo (2 turni) e resetta i flag di attivazione turno.
  */
 export function tickTeamTurnStart(
@@ -998,11 +1433,14 @@ export function tickTeamTurnStart(
   units: UnitInstance[],
   team: TeamId,
   temporaryBarriers: TemporaryBarrier[] = [],
+  decoys: MirageDecoy[] = [],
 ): TurnStartSummary {
   const logs: string[] = [];
 
   for (const unit of units) {
     if (unit.team !== team) continue;
+    unit.armBonus = 0;
+    unit.ignoreTackleZones = false;
     for (const abilityId of Object.keys(unit.cooldowns)) {
       const cd = unit.cooldowns[abilityId] ?? 0;
       if (cd > 0) {
@@ -1020,7 +1458,12 @@ export function tickTeamTurnStart(
     logs.push(`La Barriera Olografica in (${coord.x}, ${coord.z}) si dissolve.`);
   }
 
-  const recoveredUnits = tickTeamKoRecovery(board, units, team);
+  const expiredDecoys = tickMirageDecoys(decoys, team);
+  for (const coord of expiredDecoys) {
+    logs.push(`L’ologramma esca Mirage in (${coord.x}, ${coord.z}) svanisce.`);
+  }
+
+  const recoveredUnits = tickTeamKoRecovery(board, units, team, decoys);
   for (const ev of recoveredUnits) {
     if (ev.stillWaitingTurns === 0 && ev.respawnCoord) {
       logs.push(
@@ -1034,12 +1477,14 @@ export function tickTeamTurnStart(
   return {
     recoveredUnits,
     expiredBarriers,
+    expiredDecoys,
     logMessages: logs,
   };
 }
 
 /**
- * Esegue gli effetti di fine turno per `team`: rigenerazione Arcane Nano-Node (+2 HP / -1 CD).
+ * Esegue gli effetti di fine turno per `team`: rigenerazione Arcane Nano-Node (+2 HP / -1 CD)
+ * e rimozione penalità MOV / invisibilità di turno.
  */
 export function tickTeamTurnEnd(
   board: TileData[][],
@@ -1052,7 +1497,11 @@ export function tickTeamTurnEnd(
   const cdRed = SPECIAL_ZONE_SPECS.ARCANE_NODE.cooldownReduction ?? 1;
 
   for (const unit of units) {
-    if (unit.team !== team || !isUnitOnField(unit)) continue;
+    if (unit.team !== team) continue;
+    unit.movPenalty = 0;
+    unit.ignoreTackleZones = false;
+
+    if (!isUnitOnField(unit)) continue;
     const tile = getTile(board, unit.position);
     if (!tile || tile.specialZone !== 'ARCANE_NODE') continue;
 

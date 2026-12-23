@@ -4,16 +4,25 @@ import {
   getFallImpactDamage,
   getTile,
 } from '../board';
-import type { FlagState, GridCoord, TeamId, TileData, UnitInstance } from '../types/game';
-import { dropCarriedFlag, resolveTileFlagInteraction } from './flagRules';
+import type { FlagState, GridCoord, MirageDecoy, TeamId, TileData, UnitInstance } from '../types/game';
+import {
+  dropCarriedFlag,
+  resolveTileFlagInteraction,
+  triggerMagCatcherOnDroppedFlags,
+} from './flagRules';
 import {
   type RngFn,
   areAdjacent,
   buildOccupiedCoordsSet,
+  getDecoyAt,
+  getEffectiveArm,
+  getEffectiveFor,
   getUnitAt,
+  hasPassive,
   isUnitActive,
   isUnitOnField,
   rollPercent,
+  syncCarriedFlagPosition,
   syncUnitElevationFromBoard,
 } from './helpers';
 
@@ -60,6 +69,7 @@ export interface BlockPreview {
   attackerSupport: number;
   defenderSupport: number;
   aerialSuperiorityBonus: number;
+  reactivePlatingReflectDamage: number;
   expectedDamage: number;
   pushChancePercent: number;
   knockdownChancePercent: number;
@@ -192,10 +202,11 @@ export function tickTeamKoRecovery(
   board: TileData[][],
   units: UnitInstance[],
   team: TeamId,
+  decoys: ReadonlyArray<MirageDecoy> = [],
 ): KoRecoveryEvent[] {
   const events: KoRecoveryEvent[] = [];
   const deployTiles = getDeployableTiles(board, team);
-  const occupied = buildOccupiedCoordsSet(units);
+  const occupied = buildOccupiedCoordsSet(units, undefined, decoys);
 
   for (const unit of units) {
     if (unit.team !== team || unit.koTimer <= 0) continue;
@@ -218,6 +229,9 @@ export function tickTeamKoRecovery(
       unit.hasMoved = false;
       unit.hasActed = false;
       unit.hasFlag = false;
+      unit.armBonus = 0;
+      unit.movPenalty = 0;
+      unit.ignoreTackleZones = false;
 
       events.push({
         unitId: unit.id,
@@ -276,10 +290,12 @@ export function pushUnit(
     stepsCount?: number;
     attackerEffectiveFor?: number;
     ignoreHeavyChassis?: boolean;
+    decoys?: ReadonlyArray<MirageDecoy>;
   } = {},
 ): PushResult {
   const logs: string[] = [];
   const stepsCount = Math.max(1, options.stepsCount ?? 1);
+  const decoys = options.decoys ?? [];
 
   if (!isUnitOnField(defender)) {
     return {
@@ -296,15 +312,15 @@ export function pushUnit(
     };
   }
 
-  // Cyber-Orc Enforcer Passiva: Heavy Chassis (immune a spinte da FOR inferiore)
+  // Passiva Heavy Chassis (Krag): immune a spinte da unità con FOR inferiore
   if (
     !options.ignoreHeavyChassis &&
-    defender.classId === 'CYBER_ORC_ENFORCER' &&
+    hasPassive(defender, 'heavy_chassis') &&
     options.attackerEffectiveFor !== undefined &&
-    options.attackerEffectiveFor < defender.stats.for
+    options.attackerEffectiveFor < getEffectiveFor(defender, flags)
   ) {
     logs.push(
-      `${defender.name} resiste alla spinta grazie a Heavy Chassis (FOR ${options.attackerEffectiveFor} < ${defender.stats.for}).`,
+      `${defender.name} resiste alla spinta grazie a Heavy Chassis (FOR ${options.attackerEffectiveFor} < ${getEffectiveFor(defender, flags)}).`,
     );
     return {
       pushed: false,
@@ -343,6 +359,7 @@ export function pushUnit(
       const tile = getTile(board, candidate);
       if (!tile || tile.hasPillar) continue;
       if (getUnitAt(units, candidate)) continue;
+      if (getDecoyAt(decoys, candidate)) continue;
       // Non si può spingere verso l'alto su un muro/dislivello >= +2
       if (tile.elevation - curTile.elevation > 1) continue;
       chosenTile = tile;
@@ -373,6 +390,7 @@ export function pushUnit(
     // Spostamento effettivo sulla casella di spinta
     defender.position = { ...chosenTile.coord };
     syncUnitElevationFromBoard(board, defender);
+    syncCarriedFlagPosition(defender, flags);
     stepsCompleted += 1;
 
     const dropLevels = curTile.elevation - chosenTile.elevation;
@@ -457,6 +475,7 @@ export function previewBlock(
   units: ReadonlyArray<UnitInstance>,
   attacker: UnitInstance,
   defender: UnitInstance,
+  flags?: Record<TeamId, FlagState>,
 ): BlockPreview {
   if (!isUnitActive(attacker)) {
     return {
@@ -468,6 +487,7 @@ export function previewBlock(
       attackerSupport: 0,
       defenderSupport: 0,
       aerialSuperiorityBonus: 0,
+      reactivePlatingReflectDamage: 0,
       expectedDamage: 0,
       pushChancePercent: 0,
       knockdownChancePercent: 0,
@@ -485,6 +505,7 @@ export function previewBlock(
       attackerSupport: 0,
       defenderSupport: 0,
       aerialSuperiorityBonus: 0,
+      reactivePlatingReflectDamage: 0,
       expectedDamage: 0,
       pushChancePercent: 0,
       knockdownChancePercent: 0,
@@ -502,6 +523,7 @@ export function previewBlock(
       attackerSupport: 0,
       defenderSupport: 0,
       aerialSuperiorityBonus: 0,
+      reactivePlatingReflectDamage: 0,
       expectedDamage: 0,
       pushChancePercent: 0,
       knockdownChancePercent: 0,
@@ -519,6 +541,7 @@ export function previewBlock(
       attackerSupport: 0,
       defenderSupport: 0,
       aerialSuperiorityBonus: 0,
+      reactivePlatingReflectDamage: 0,
       expectedDamage: 0,
       pushChancePercent: 0,
       knockdownChancePercent: 0,
@@ -545,17 +568,22 @@ export function previewBlock(
     defender.id,
   );
 
-  const attackerEffectiveFor = attacker.stats.for + highGroundBonus + attackerSupport;
-  const defenderEffectiveFor = defender.stats.for + defenderSupport;
+  const attackerBaseFor = getEffectiveFor(attacker, flags);
+  const defenderBaseFor = getEffectiveFor(defender, flags);
+  const attackerEffectiveFor = attackerBaseFor + highGroundBonus + attackerSupport;
+  const defenderEffectiveFor = defenderBaseFor + defenderSupport;
   const forDelta = attackerEffectiveFor - defenderEffectiveFor;
 
-  // Valkyrie Jet-Blitzer Passiva: Aerial Superiority (+2 danno extra da High Ground)
+  // Passiva Aerial Superiority (Freya): +2 danno extra da High Ground
   const aerialSuperiorityBonus =
-    attacker.classId === 'VALKYRIE_JET_BLITZER' && attacker.elevation > defender.elevation
+    hasPassive(attacker, 'aerial_superiority') && attacker.elevation > defender.elevation
       ? 2
       : 0;
 
-  const armMitigation = Math.floor(defender.stats.arm / 2);
+  // Passiva Reactive Plating (Vexx): riflette 1 danno agli attaccanti in mischia
+  const reactivePlatingReflectDamage = hasPassive(defender, 'reactive_plating') ? 1 : 0;
+
+  const armMitigation = Math.floor(getEffectiveArm(defender) / 2);
 
   let expectedDamage: number;
   let pushChancePercent: number;
@@ -576,7 +604,7 @@ export function previewBlock(
   }
 
   const heavyChassisBlocksPush =
-    defender.classId === 'CYBER_ORC_ENFORCER' && attackerEffectiveFor < defender.stats.for;
+    hasPassive(defender, 'heavy_chassis') && attackerEffectiveFor < defenderBaseFor;
 
   if (heavyChassisBlocksPush) {
     pushChancePercent = 0;
@@ -590,6 +618,7 @@ export function previewBlock(
     attackerSupport,
     defenderSupport,
     aerialSuperiorityBonus,
+    reactivePlatingReflectDamage,
     expectedDamage,
     pushChancePercent,
     knockdownChancePercent,
@@ -611,9 +640,10 @@ export function resolveBlock(
     scores?: Record<TeamId, number>;
     rng?: RngFn;
     consumeAction?: boolean;
+    decoys?: ReadonlyArray<MirageDecoy>;
   } = {},
 ): BlockResult {
-  const preview = previewBlock(units, attacker, defender);
+  const preview = previewBlock(units, attacker, defender, flags);
   if (!preview.valid) {
     return {
       ...preview,
@@ -649,6 +679,16 @@ export function resolveBlock(
   let knockdownRoll: number | null = null;
   let scoredPointByTeam: TeamId | null = null;
 
+  if (preview.reactivePlatingReflectDamage > 0 && isUnitOnField(attacker)) {
+    const reflectRes = applyDamageToUnit(
+      attacker,
+      preview.reactivePlatingReflectDamage,
+      flags,
+      `Reactive Plating di ${defender.name}`,
+    );
+    logs.push(...reflectRes.logMessages);
+  }
+
   if (isUnitOnField(defender)) {
     const shouldPush =
       preview.pushChancePercent === 100 ||
@@ -658,6 +698,7 @@ export function resolveBlock(
       pushResult = pushUnit(board, units, flags, defender, attackerOrigin, {
         stepsCount: 1,
         attackerEffectiveFor: preview.attackerEffectiveFor,
+        decoys: options.decoys,
       });
       logs.push(...pushResult.logMessages);
       if (pushResult.knockedDown) {
@@ -686,6 +727,12 @@ export function resolveBlock(
         scoredPointByTeam = flagRes.scoredPointByTeam;
       }
     }
+  }
+
+  const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
+  logs.push(...magRes.logMessages);
+  if (magRes.scoredPointByTeam && !scoredPointByTeam) {
+    scoredPointByTeam = magRes.scoredPointByTeam;
   }
 
   return {

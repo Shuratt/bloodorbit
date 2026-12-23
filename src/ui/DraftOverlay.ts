@@ -160,6 +160,8 @@ export class DraftOverlay {
     const accent = hexToCss(def.accentColorHex);
     const check = this.manager.canAddDraftAthlete(athlete.id);
     const stats = athlete.baseStats;
+    const activeAbility = athlete.abilities[0] ?? def.activeAbility;
+    const passive = athlete.passive;
 
     let actionBtn: string;
     if (isRecruited) {
@@ -175,7 +177,7 @@ export class DraftOverlay {
       <article class="draft-card ${isRecruited ? 'draft-card--selected' : ''}" style="--card-accent: ${accent}">
         <div class="draft-card__top">
           <div>
-            <div class="draft-card__class" style="color: ${accent}">${escapeHtml(def.displayName)} · ${escapeHtml(def.roleLabel)}</div>
+            <div class="draft-card__class" style="color: ${accent}">${escapeHtml(def.displayName)} · ${escapeHtml(athlete.roleLabel)}</div>
             <h3 class="draft-card__name">${escapeHtml(athlete.name)}</h3>
           </div>
           <div class="draft-card__cost">${athlete.cost} CR</div>
@@ -194,14 +196,14 @@ export class DraftOverlay {
         <div class="draft-abilities">
           <div class="draft-ability">
             <span class="draft-ability__tag tag-active">ATTIVA</span>
-            <strong>${escapeHtml(def.activeAbility.name)}</strong>
-            <span class="draft-ability__meta">CD ${def.activeAbility.cooldown} · Gittata ${def.activeAbility.range}</span>
-            <p>${escapeHtml(def.activeAbility.description)}</p>
+            <strong>${escapeHtml(activeAbility.name)}</strong>
+            <span class="draft-ability__meta">CD ${activeAbility.cooldown} · Gittata ${activeAbility.range}</span>
+            <p>${escapeHtml(activeAbility.description)}</p>
           </div>
           <div class="draft-ability">
             <span class="draft-ability__tag tag-passive">PASSIVA</span>
-            <strong>${escapeHtml(def.passive.name)}</strong>
-            <p>${escapeHtml(def.passive.description)}</p>
+            <strong>${escapeHtml(passive.name)}</strong>
+            <p>${escapeHtml(passive.description)}</p>
           </div>
         </div>
 

@@ -72,6 +72,7 @@ export type AbilityTargetType =
   | 'SELF'
   | 'ENEMY_UNIT'
   | 'ALLY_UNIT'
+  | 'ANY_UNIT'
   | 'TILE'
   | 'DIRECTION';
 
@@ -85,15 +86,23 @@ export interface AbilityDef {
   requiresLineOfSight: boolean;
 }
 
+export interface PassiveDef {
+  id: string;
+  name: string;
+  description: string;
+}
+
 export interface AthleteTemplate {
   id: string;
   classId: ClassId;
   name: string;
   role: SportRole;
+  roleLabel: string;
   /** Costo in Crediti durante la fase di Draft (budget totale 1000). */
   cost: number;
   baseStats: AthleteStats;
   abilities: AbilityDef[];
+  passive: PassiveDef;
   description: string;
 }
 
@@ -104,6 +113,9 @@ export interface UnitInstance {
   team: TeamId;
   name: string;
   role: SportRole;
+  roleLabel: string;
+  abilityId: string;
+  passiveId: string;
   position: GridCoord;
   elevation: ElevationLevel;
   stats: AthleteStats;
@@ -119,6 +131,21 @@ export interface UnitInstance {
   cooldowns: Record<string, number>;
   /** Indica se l'atleta sta attualmente trasportando una bandiera. */
   hasFlag: boolean;
+  /** Bonus temporaneo armatura (es. Phase Swap +1 ARM per 1 turno). */
+  armBonus?: number;
+  /** Riduzione temporanea MOV (es. Photon Lance -2 MOV per 1 turno). */
+  movPenalty?: number;
+  /** Invisibilità alle Tackle Zone nemiche nel turno corrente (Mirage Decoy). */
+  ignoreTackleZones?: boolean;
+}
+
+export interface MirageDecoy {
+  id: string;
+  ownerTeam: TeamId;
+  ownerUnitId: string;
+  coord: GridCoord;
+  elevation: ElevationLevel;
+  remainingTurns: number;
 }
 
 export type FlagStatus = 'AT_BASE' | 'CARRIED' | 'DROPPED';
@@ -150,6 +177,7 @@ export interface MatchState {
   boardHeight: number;
   board: TileData[][];
   units: UnitInstance[];
+  decoys: MirageDecoy[];
   flags: Record<TeamId, FlagState>;
   selectedUnitId: string | null;
   winner: TeamId | null;

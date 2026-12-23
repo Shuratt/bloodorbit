@@ -1,7 +1,9 @@
 import { coordKey, getTile } from '../board';
+import { getUnitActiveAbility, getUnitPassive } from '../entities';
 import type {
   FlagState,
   GridCoord,
+  MirageDecoy,
   TeamId,
   TileData,
   UnitInstance,
@@ -15,6 +17,78 @@ export interface TemporaryBarrier {
   coord: GridCoord;
   ownerTeam: TeamId;
   remainingTurns: number;
+}
+
+export function getUnitAbilityId(unit: Pick<UnitInstance, 'abilityId' | 'templateId' | 'classId'>): string {
+  return unit.abilityId || getUnitActiveAbility(unit).id;
+}
+
+export function getUnitPassiveId(unit: Pick<UnitInstance, 'passiveId' | 'templateId' | 'classId'>): string {
+  return unit.passiveId || getUnitPassive(unit).id;
+}
+
+export function hasPassive(
+  unit: Pick<UnitInstance, 'passiveId' | 'templateId' | 'classId'>,
+  passiveId: string,
+): boolean {
+  return getUnitPassiveId(unit) === passiveId;
+}
+
+export function getEffectiveArm(unit: UnitInstance): number {
+  return unit.stats.arm + (unit.armBonus ?? 0);
+}
+
+export function getEffectiveFor(
+  unit: UnitInstance,
+  flags?: Record<TeamId, FlagState>,
+): number {
+  let eff = unit.stats.for;
+  if (flags && hasPassive(unit, 'reactive_plating')) {
+    if (
+      chebyshevDistance(unit.position, flags.PLAYER.position) <= 3 ||
+      chebyshevDistance(unit.position, flags.AI.position) <= 3
+    ) {
+      eff += 1;
+    }
+  }
+  return eff;
+}
+
+export function hasTailwindAuraSource(
+  units: ReadonlyArray<UnitInstance>,
+  unit: UnitInstance,
+): boolean {
+  return units.some(
+    (ally) =>
+      ally.id !== unit.id &&
+      ally.team === unit.team &&
+      isUnitActive(ally) &&
+      hasPassive(ally, 'tailwind_aura') &&
+      chebyshevDistance(ally.position, unit.position) <= 2,
+  );
+}
+
+export function computeUnitTurnMovBudget(
+  units: ReadonlyArray<UnitInstance>,
+  unit: UnitInstance,
+  latchedTailwindBonus = 0,
+): number {
+  const dynamicTailwind =
+    !unit.hasMoved && !unit.hasActed && hasTailwindAuraSource(units, unit) ? 1 : 0;
+  const tailwind = Math.max(latchedTailwindBonus, dynamicTailwind);
+  return Math.max(0, unit.stats.mov + tailwind - (unit.movPenalty ?? 0));
+}
+
+export function syncCarriedFlagPosition(
+  unit: UnitInstance,
+  flags: Record<TeamId, FlagState>,
+): void {
+  if (!unit.hasFlag) return;
+  const enemyTeam = getEnemyTeam(unit.team);
+  const enemyFlag = flags[enemyTeam];
+  if (enemyFlag.carrierUnitId === unit.id || enemyFlag.status === 'CARRIED') {
+    enemyFlag.position = { ...unit.position };
+  }
 }
 
 export function getEnemyTeam(team: TeamId): TeamId {
@@ -59,15 +133,31 @@ export function getUnitAt(
   );
 }
 
+export function getDecoyAt(
+  decoys: ReadonlyArray<MirageDecoy>,
+  coord: GridCoord,
+): MirageDecoy | null {
+  return (
+    decoys.find(
+      (d) => d.remainingTurns > 0 && d.coord.x === coord.x && d.coord.z === coord.z,
+    ) ?? null
+  );
+}
+
 export function buildOccupiedCoordsSet(
   units: ReadonlyArray<UnitInstance>,
   excludeUnitId?: string,
+  decoys: ReadonlyArray<MirageDecoy> = [],
 ): Set<string> {
   const occupied = new Set<string>();
   for (const unit of units) {
     if (!isUnitOnField(unit)) continue;
     if (excludeUnitId && unit.id === excludeUnitId) continue;
     occupied.add(coordKey(unit.position));
+  }
+  for (const decoy of decoys) {
+    if (decoy.remainingTurns <= 0) continue;
+    occupied.add(coordKey(decoy.coord));
   }
   return occupied;
 }

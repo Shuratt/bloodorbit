@@ -37,3 +37,9 @@
 - [x] Barra abilità stile Duelyst (scorciatoie `1-5`, tooltip e cooldown) e Scheda Atleta dettagliata stile Blood Bowl (ritratto SVG, HP, `MOV/FOR/AGI/ARM`, tooltip Passiva)
 - [x] Feedback visivi 3D: indicatori HP/attivazione proiettati, freccia/tracciato 3D con badge `Dodge %`/dislivello/caduta e VFX particellari (`VfxManager`)
 - [x] Rifinitura UX, audit anti-leak Three.js, `README.md` completo e verifica `npm run build`
+
+## Fase 7 — Annullamento Azioni, Camera WASD & Roster 100% Unico
+- [x] Annullamento completo delle modalità d'azione (`Muovi`, `Placca`, `Passa`, `Abilità`, `Scatto`) tramite toggle pulsante, `ESC`, tasto destro sul canvas 3D (senza menu contestuale) e switch diretto su altra azione o atleta pronto (`DEFAULT` neutro senza consumo risorse)
+- [x] Panning fluido continuo camera con `W, A, S, D` proiettato sul piano `XZ` (traslazione sincronizzata di `camera.position` e `controls.target`, clamping morbido, disattivazione fuori vista 3D/input e `Reset Vista (C)` completo)
+- [x] Differenziazione totale dei 10 atleti in `ROSTER_POOL`: 10 Abilità Attive uniche e 10 Tratti Passivi unici (`Phase Swap` + `Mag-Catcher`, `Mirage Decoy` + `Feather-Step`, `Photon Lance` + `Tailwind Aura`, `Seismic Stomp` + `Reactive Plating` oltre ai 6 kit originali)
+- [x] Supporto completo in regole (`src/rules/`), IA (`src/ai/`), rendering 3D ologrammi esca (`src/entities/UnitMeshFactory.ts`), UI (`DraftOverlay`, `MatchHud`, `WorldOverlays`) e documentazione (`SPEC.md`, `PROGRESS.md`) + verifica `npm run build`

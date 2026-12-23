@@ -1,13 +1,23 @@
 export {
+  areAdjacent,
   buildOccupiedCoordsSet,
   chebyshevDistance,
   cloneFlagState,
+  computeUnitTurnMovBudget,
+  getDecoyAt,
+  getEffectiveArm,
+  getEffectiveFor,
   getEnemyTeam,
+  getUnitAbilityId,
   getUnitAt,
   getUnitById,
+  getUnitPassiveId,
+  hasPassive,
+  hasTailwindAuraSource,
   isUnitActive,
   isUnitOnField,
   sameCoord,
+  syncCarriedFlagPosition,
   syncUnitElevationFromBoard,
 } from './helpers';
 export type { RngFn, TemporaryBarrier } from './helpers';
@@ -16,6 +26,7 @@ export {
   calculateDodgeChance,
   evaluatePathDodgeProfile,
   getTackleZoneTiles,
+  getThreateningDecoys,
   getThreateningEnemies,
   isTileInTackleZone,
   resolveDodgeCheck,
@@ -50,10 +61,12 @@ export {
   executeFlagPass,
   resetFlagsToBase,
   resolveTileFlagInteraction,
+  triggerMagCatcherOnDroppedFlags,
 } from './flagRules';
 export type {
   FlagPassResult,
   FlagPickupOutcome,
+  MagCatcherTriggerResult,
   PassEvaluation,
 } from './flagRules';
 
@@ -61,6 +74,7 @@ export {
   executeAbility,
   executeUnitMove,
   getAbilityValidTargets,
+  tickMirageDecoys,
   tickTeamTurnEnd,
   tickTeamTurnStart,
   tickTemporaryBarriers,
@@ -68,6 +82,7 @@ export {
 export type {
   AbilityExecutionOptions,
   AbilityExecutionResult,
+  AbilityStruckTarget,
   MagCannonMode,
   MoveExecutionOptions,
   MoveExecutionResult,

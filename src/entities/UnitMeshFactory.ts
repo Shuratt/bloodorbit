@@ -76,6 +76,14 @@ export interface FlagVisualHandle {
   dispose: () => void;
 }
 
+/** Controller procedurale per un Ologramma Esca (Mirage Decoy). */
+export interface DecoyVisualHandle {
+  readonly root: THREE.Group;
+  setGridPosition: (coord: GridCoord, elevation: TileData['elevation']) => void;
+  update: (elapsedSeconds: number) => void;
+  dispose: () => void;
+}
+
 interface ClassRigRefs {
   torsoGroup: THREE.Group;
   ambientParts: Array<{ object: THREE.Object3D; update: (elapsed: number) => void }>;
@@ -1213,4 +1221,95 @@ export function createUnitMesh(
 
 export function getUnitWorldSurfaceY(elevation: TileData['elevation']): number {
   return getTileSurfaceY(elevation);
+}
+
+/**
+ * Crea la silhouette olografica semitrasparente per l'abilità Mirage Decoy.
+ */
+export function createMirageDecoyMesh(team: TeamId): DecoyVisualHandle {
+  const root = new THREE.Group();
+  root.name = `mirage-decoy-${team.toLowerCase()}`;
+  const color = team === 'PLAYER' ? ARENA_COLORS.playerNeon : ARENA_COLORS.aiNeon;
+
+  const geoms: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+
+  const ringGeo = new THREE.RingGeometry(0.3, 0.39, 24).rotateX(-Math.PI / 2);
+  const bodyGeo = new THREE.CylinderGeometry(0.14, 0.24, 0.72, 8);
+  const headGeo = new THREE.OctahedronGeometry(0.16, 0);
+  const bladeGeo = new THREE.BoxGeometry(0.06, 0.42, 0.12);
+  geoms.push(ringGeo, bodyGeo, headGeo, bladeGeo);
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.68,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const holoMat = new THREE.MeshStandardMaterial({
+    color,
+    emissive: color,
+    emissiveIntensity: 1.85,
+    transparent: true,
+    opacity: 0.46,
+    wireframe: false,
+    roughness: 0.2,
+  });
+  const wireMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.32,
+    wireframe: true,
+  });
+  mats.push(ringMat, holoMat, wireMat);
+
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  ring.position.y = 0.02;
+  root.add(ring);
+
+  const figure = new THREE.Group();
+  root.add(figure);
+
+  const body = new THREE.Mesh(bodyGeo, holoMat);
+  body.position.y = 0.4;
+  figure.add(body);
+
+  const bodyWire = new THREE.Mesh(bodyGeo, wireMat);
+  bodyWire.position.y = 0.4;
+  bodyWire.scale.setScalar(1.03);
+  figure.add(bodyWire);
+
+  const head = new THREE.Mesh(headGeo, holoMat);
+  head.position.y = 0.92;
+  figure.add(head);
+
+  const finL = new THREE.Mesh(bladeGeo, holoMat);
+  finL.position.set(-0.22, 0.56, 0);
+  finL.rotation.z = 0.22;
+  figure.add(finL);
+
+  const finR = new THREE.Mesh(bladeGeo, holoMat);
+  finR.position.set(0.22, 0.56, 0);
+  finR.rotation.z = -0.22;
+  figure.add(finR);
+
+  return {
+    root,
+    setGridPosition: (coord, elevation) => {
+      root.position.copy(gridToWorld(coord, elevation, 0));
+      root.userData.coord = { x: coord.x, z: coord.z };
+    },
+    update: (elapsed) => {
+      const flicker = 0.38 + Math.sin(elapsed * 11) * 0.09 + Math.sin(elapsed * 23) * 0.05;
+      holoMat.opacity = flicker;
+      figure.position.y = Math.sin(elapsed * 3.5) * 0.04;
+      figure.rotation.y = elapsed * 0.9;
+      ring.scale.setScalar(1 + Math.sin(elapsed * 4.5) * 0.06);
+    },
+    dispose: () => {
+      for (const g of geoms) g.dispose();
+      for (const m of mats) m.dispose();
+    },
+  };
 }

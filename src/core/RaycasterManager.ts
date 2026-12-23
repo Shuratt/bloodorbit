@@ -10,6 +10,7 @@ export interface RaycastHit {
 
 export type HoverListener = (hit: RaycastHit | null) => void;
 export type ClickListener = (hit: RaycastHit) => void;
+export type RightClickListener = (hit: RaycastHit | null) => void;
 
 export interface RaycasterManagerOptions {
   camera: THREE.Camera;
@@ -22,7 +23,7 @@ export interface RaycasterManagerOptions {
 
 /**
  * Gestore centralizzato del raycasting puntatore -> scena 3D.
- * Distingue i click puliti dai drag di OrbitControls e notifica hover/click.
+ * Distingue i click puliti (tasto sinistro e destro) dai drag di OrbitControls e notifica hover/click.
  */
 export class RaycasterManager {
   private readonly raycaster = new THREE.Raycaster();
@@ -39,6 +40,7 @@ export class RaycasterManager {
 
   private readonly hoverListeners = new Set<HoverListener>();
   private readonly clickListeners = new Set<ClickListener>();
+  private readonly rightClickListeners = new Set<RightClickListener>();
   private disposed = false;
 
   constructor(options: RaycasterManagerOptions) {
@@ -52,6 +54,7 @@ export class RaycasterManager {
     this.domElement.addEventListener('pointerdown', this.handlePointerDown);
     this.domElement.addEventListener('pointerup', this.handlePointerUp);
     this.domElement.addEventListener('pointerleave', this.handlePointerLeave);
+    this.domElement.addEventListener('contextmenu', this.handleContextMenu);
   }
 
   public setTargets(targets: THREE.Object3D[]): void {
@@ -90,6 +93,13 @@ export class RaycasterManager {
     this.clickListeners.add(listener);
     return () => {
       this.clickListeners.delete(listener);
+    };
+  }
+
+  public onRightClick(listener: RightClickListener): () => void {
+    this.rightClickListeners.add(listener);
+    return () => {
+      this.rightClickListeners.delete(listener);
     };
   }
 
@@ -148,7 +158,7 @@ export class RaycasterManager {
   private readonly handlePointerDown = (event: PointerEvent): void => {
     if (this.disposed) return;
     this.updatePointerNdc(event);
-    if (event.button === 0) {
+    if (event.button === 0 || event.button === 2) {
       this.pointerDownPos = {
         x: event.clientX,
         y: event.clientY,
@@ -161,23 +171,32 @@ export class RaycasterManager {
     if (this.disposed) return;
     this.updatePointerNdc(event);
 
-    if (!this.pointerDownPos || event.button !== 0 || this.pointerDownPos.button !== 0) {
+    if (!this.pointerDownPos || event.button !== this.pointerDownPos.button) {
       this.pointerDownPos = null;
       return;
     }
 
+    const button = this.pointerDownPos.button;
     const dx = event.clientX - this.pointerDownPos.x;
     const dy = event.clientY - this.pointerDownPos.y;
     this.pointerDownPos = null;
 
     if (dx * dx + dy * dy <= this.clickDragThresholdSq) {
       const hit = this.pickCurrent();
-      if (hit) {
+      if (button === 0 && hit) {
         for (const listener of this.clickListeners) {
+          listener(hit);
+        }
+      } else if (button === 2) {
+        for (const listener of this.rightClickListeners) {
           listener(hit);
         }
       }
     }
+  };
+
+  private readonly handleContextMenu = (event: MouseEvent): void => {
+    event.preventDefault();
   };
 
   private readonly handlePointerLeave = (): void => {
@@ -198,9 +217,11 @@ export class RaycasterManager {
     this.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.domElement.removeEventListener('pointerup', this.handlePointerUp);
     this.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.domElement.removeEventListener('contextmenu', this.handleContextMenu);
 
     this.hoverListeners.clear();
     this.clickListeners.clear();
+    this.rightClickListeners.clear();
     this.targets = [];
   }
 }

@@ -12,14 +12,22 @@ import {
 } from './board';
 import { RaycasterManager, SceneManager, VfxManager } from './core';
 import {
+  type DecoyVisualHandle,
   type FlagVisualHandle,
   type UnitActionStatus,
   type UnitVisualHandle,
   createFlagMesh,
+  createMirageDecoyMesh,
   createUnitMesh,
   getClassDefinition,
 } from './entities';
-import { getUnitAt, getUnitById, isUnitOnField } from './rules';
+import {
+  buildOccupiedCoordsSet,
+  getUnitAt,
+  getUnitById,
+  hasPassive,
+  isUnitOnField,
+} from './rules';
 import { type MatchAnimationEvent, MatchManager } from './state';
 import type { GridCoord, TeamId } from './types/game';
 import { DraftOverlay, MatchHud, WorldOverlays } from './ui';
@@ -32,6 +40,7 @@ function bootstrap(): () => void {
 
   const manager = new MatchManager();
   const unitVisuals = new Map<string, UnitVisualHandle>();
+  const decoyVisuals = new Map<string, DecoyVisualHandle>();
   const animatingUnitIds = new Set<string>();
 
   const waitForAnimationsIdle = (): Promise<void> => {
@@ -203,6 +212,33 @@ function bootstrap(): () => void {
     }
   };
 
+  const syncDecoyVisuals = (): void => {
+    const state = manager.getState();
+    const activeIds = new Set(
+      state.phase === 'DRAFT' ? [] : state.decoys.map((d) => d.id),
+    );
+
+    for (const [id, visual] of decoyVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        entitiesGroup.remove(visual.root);
+        visual.dispose();
+        decoyVisuals.delete(id);
+      }
+    }
+
+    if (state.phase === 'DRAFT') return;
+    for (const decoy of state.decoys) {
+      if (decoy.remainingTurns <= 0) continue;
+      let visual = decoyVisuals.get(decoy.id);
+      if (!visual) {
+        visual = createMirageDecoyMesh(decoy.ownerTeam);
+        decoyVisuals.set(decoy.id, visual);
+        entitiesGroup.add(visual.root);
+      }
+      visual.setGridPosition(decoy.coord, decoy.elevation);
+    }
+  };
+
   const syncBoardHighlights = (): void => {
     const state = manager.getState();
     arenaView.clearHighlights();
@@ -261,8 +297,11 @@ function bootstrap(): () => void {
         'PASS',
         targets.map((t) => t.unit.position),
       );
-    } else if (manager.canUnitMove(selected.id)) {
-      reachableMap = manager.getReachableForUnit(selected.id);
+    } else if (
+      (mode === 'MOVE' && manager.canUnitMove(selected.id)) ||
+      (mode === 'SPRINT' && manager.canUnitAct(selected.id))
+    ) {
+      reachableMap = manager.getReachableForUnit(selected.id, mode === 'SPRINT');
 
       const normalCoords: GridCoord[] = [];
       const fallCoords: GridCoord[] = [];
@@ -280,21 +319,8 @@ function bootstrap(): () => void {
       arenaView.setHighlights('JUMP', jumpCoords);
       arenaView.setHighlights('WARP', warpCoords);
       arenaView.setHighlights('MOVE_FALL', fallCoords);
-
-      if (manager.canUnitAct(selected.id)) {
-        const blockTargets = manager.getValidBlockTargets(selected.id);
-        arenaView.setHighlights(
-          'ATTACK',
-          blockTargets.map((t) => t.position),
-        );
-      }
-    } else if (manager.canUnitAct(selected.id)) {
-      const blockTargets = manager.getValidBlockTargets(selected.id);
-      arenaView.setHighlights(
-        'ATTACK',
-        blockTargets.map((t) => t.position),
-      );
     }
+    // In modalità 'DEFAULT' (stato neutro di attesa comando), viene mostrato solo 'ORIGIN'.
 
     updateHoverPathPreview();
   };
@@ -310,14 +336,17 @@ function bootstrap(): () => void {
     const selected = state.selectedUnitId
       ? getUnitById(state.units, state.selectedUnitId)
       : null;
-    if (!selected || selected.team !== 'PLAYER' || !manager.canUnitMove(selected.id)) {
+    if (!selected || selected.team !== 'PLAYER') {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
       return;
     }
 
     const mode = manager.getCommandMode();
-    if (mode !== 'MOVE' && mode !== 'DEFAULT') {
+    const canPreviewMove =
+      (mode === 'MOVE' && manager.canUnitMove(selected.id)) ||
+      (mode === 'SPRINT' && manager.canUnitAct(selected.id));
+    if (!canPreviewMove) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
       return;
@@ -330,10 +359,13 @@ function bootstrap(): () => void {
       return;
     }
 
-    const availMov = manager.getUnitAvailableMov(selected.id);
+    const availMov = manager.getUnitAvailableMov(selected.id, mode === 'SPRINT');
     const runtime = manager.getUnitRuntime(selected.id);
+    const occupied = buildOccupiedCoordsSet(state.units, selected.id, state.decoys);
     const pathRes = findPath(state.board, selected.position, hoveredCoord, availMov, {
+      occupiedCoords: occupied,
       rollerBoostUsed: runtime.rollerBoostUsed,
+      ignoreClimbPenalty: hasPassive(selected, 'feather_step'),
     });
     const steps = pathRes?.path ?? info.path;
     arenaView.setPathPreview(selected.position, steps);
@@ -342,10 +374,14 @@ function bootstrap(): () => void {
 
   const handleStateChanged = (): void => {
     const state = manager.getState();
+    sceneManager.setKeyboardPanEnabled(
+      state.phase !== 'DRAFT' && state.phase !== 'ROUND_END' && state.phase !== 'MATCH_OVER',
+    );
     draftOverlay.render();
     matchHud.render();
     syncUnitVisuals();
     syncFlagVisuals();
+    syncDecoyVisuals();
     syncBoardHighlights();
 
     if (state.phase === 'DRAFT') {
@@ -416,7 +452,11 @@ function bootstrap(): () => void {
       const accent = getClassDefinition(ev.classId).accentColorHex;
       const fromWorld = gridToWorld(ev.from, ev.fromElev, 0);
       const toWorld = gridToWorld(ev.to, ev.toElev, 0);
-      if (ev.classId === 'NEON_ELF_STRIKER') {
+      if (
+        ev.abilityId === 'blink_skate' ||
+        ev.abilityId === 'phase_swap' ||
+        ev.abilityId === 'mirage_decoy'
+      ) {
         vfxManager.playWarp(fromWorld, accent);
         vfxManager.playWarp(toWorld, accent);
       } else {
@@ -550,7 +590,10 @@ function bootstrap(): () => void {
       }
 
       if (mode === 'BLOCK' && clickedUnit && clickedUnit.team === 'AI') {
-        if (manager.blockUnit(selected.id, clickedUnit.id)) {
+        const isBlockTarget = manager
+          .getValidBlockTargets(selected.id)
+          .some((t) => t.id === clickedUnit.id);
+        if (isBlockTarget && manager.blockUnit(selected.id, clickedUnit.id)) {
           return;
         }
       }
@@ -561,27 +604,29 @@ function bootstrap(): () => void {
         clickedUnit.team === 'PLAYER' &&
         clickedUnit.id !== selected.id
       ) {
-        if (manager.passFlag(selected.id, clickedUnit.id)) {
+        const isPassTarget = manager
+          .getValidPassTargets(selected.id)
+          .some((t) => t.unit.id === clickedUnit.id);
+        if (isPassTarget && manager.passFlag(selected.id, clickedUnit.id)) {
           return;
         }
       }
     }
 
-    // Selezione di un atleta alleato sul campo
+    // Selezione di un atleta alleato pronto sul campo (annulla eventuali modalità pendenti)
     if (clickedUnit && clickedUnit.team === 'PLAYER') {
       manager.selectUnit(clickedUnit.id);
       return;
     }
 
-    // Esecuzione movimento in modalità MOVE/DEFAULT
-    if (
-      selected &&
-      selected.team === 'PLAYER' &&
-      manager.canUnitMove(selected.id) &&
-      (mode === 'MOVE' || mode === 'DEFAULT')
-    ) {
-      if (reachableMap.has(coordKey(coord))) {
+    // Esecuzione movimento solo in modalità MOVE o SPRINT (mai in DEFAULT neutro)
+    if (selected && selected.team === 'PLAYER' && reachableMap.has(coordKey(coord))) {
+      if (mode === 'MOVE' && manager.canUnitMove(selected.id)) {
         manager.moveUnit(selected.id, coord);
+        return;
+      }
+      if (mode === 'SPRINT' && manager.canUnitAct(selected.id)) {
+        manager.confirmSprintMove(selected.id, coord);
         return;
       }
     }
@@ -592,21 +637,39 @@ function bootstrap(): () => void {
     }
   });
 
+  const unsubRightClick = raycaster.onRightClick(() => {
+    const state = manager.getState();
+    if (state.phase === 'PLAYER_TURN' && manager.getCommandMode() !== 'DEFAULT') {
+      manager.cancelCommandMode();
+    }
+  });
+
   const handleHotkeys = (event: KeyboardEvent): void => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target as HTMLElement | null;
-    if (
-      target &&
-      (target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT' ||
-        target.isContentEditable)
-    ) {
+    const activeEl = document.activeElement as HTMLElement | null;
+    const isInput = (el: HTMLElement | null) =>
+      Boolean(
+        el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable),
+      );
+    if (isInput(target) || isInput(activeEl)) {
       return;
     }
 
     const state = manager.getState();
     if (state.phase !== 'PLAYER_TURN') return;
+
+    if (event.key === 'Escape') {
+      if (manager.getCommandMode() !== 'DEFAULT') {
+        event.preventDefault();
+        manager.cancelCommandMode();
+      }
+      return;
+    }
 
     if (event.code === 'Space' || event.key === ' ') {
       event.preventDefault();
@@ -619,19 +682,34 @@ function bootstrap(): () => void {
     if (!selected || selected.team !== 'PLAYER') return;
 
     if (event.key === '1' && manager.canUnitMove(selected.id)) {
-      manager.setCommandMode('MOVE');
-    } else if (event.key === '2' && manager.canUnitAct(selected.id)) {
-      manager.setCommandMode('BLOCK');
-    } else if (event.key === '3' && manager.canUnitAct(selected.id) && selected.hasFlag) {
-      manager.setCommandMode('PASS');
-    } else if (event.key === '4' && manager.canUnitAct(selected.id)) {
-      manager.setCommandMode('ABILITY');
+      manager.toggleCommandMode('MOVE');
+    } else if (
+      event.key === '2' &&
+      manager.canUnitAct(selected.id) &&
+      manager.getValidBlockTargets(selected.id).length > 0
+    ) {
+      manager.toggleCommandMode('BLOCK');
+    } else if (
+      event.key === '3' &&
+      manager.canUnitAct(selected.id) &&
+      selected.hasFlag &&
+      manager.getValidPassTargets(selected.id).length > 0
+    ) {
+      manager.toggleCommandMode('PASS');
+    } else if (
+      event.key === '4' &&
+      manager.canUnitAct(selected.id) &&
+      manager.getValidAbilityTargetsForUnit(selected.id).length > 0
+    ) {
+      manager.toggleCommandMode('ABILITY');
     } else if (event.key === '5') {
       if (selected.isKnockedDown && !selected.hasMoved) {
         manager.standUp(selected.id);
       } else if (!manager.isUnitTurnDone(selected)) {
         manager.finishUnitActivation(selected.id);
       }
+    } else if ((event.key === '6' || event.key === '+') && manager.canUnitAct(selected.id)) {
+      manager.toggleCommandMode('SPRINT');
     }
   };
   window.addEventListener('keydown', handleHotkeys);
@@ -643,6 +721,9 @@ function bootstrap(): () => void {
     flagVisuals.AI.update(elapsed);
     for (const uv of unitVisuals.values()) {
       uv.update(dt, elapsed);
+    }
+    for (const dv of decoyVisuals.values()) {
+      dv.update(elapsed);
     }
     worldOverlays.update(unitVisuals);
   });
@@ -659,9 +740,13 @@ function bootstrap(): () => void {
     unsubGridToggle();
     unsubHover();
     unsubClick();
+    unsubRightClick();
     unsubUpdate();
     for (const uv of unitVisuals.values()) {
       uv.dispose();
+    }
+    for (const dv of decoyVisuals.values()) {
+      dv.dispose();
     }
     flagVisuals.PLAYER.dispose();
     flagVisuals.AI.dispose();

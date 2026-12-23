@@ -10,19 +10,22 @@ export {
   getClassDefinition,
   getRosterTemplateById,
   getTemplatesByClass,
+  getUnitActiveAbility,
+  getUnitPassive,
 } from './rosterPool';
 export type {
   ClassDefinition,
-  PassiveDef,
   RosterAthleteTemplate,
 } from './rosterPool';
 
 export {
   createFlagMesh,
+  createMirageDecoyMesh,
   createUnitMesh,
   getUnitWorldSurfaceY,
 } from './UnitMeshFactory';
 export type {
+  DecoyVisualHandle,
   FlagVisualHandle,
   UnitActionStatus,
   UnitVisualHandle,

@@ -68,6 +68,8 @@ export interface PathfindingOptions {
   preferSafePath?: boolean;
   /** Salita massima per passo standard (default: 1). */
   maxClimbPerStep?: number;
+  /** Ignora il costo extra di +1 MOV quando sale di +1 livello di elevazione (Feather-Step). */
+  ignoreClimbPenalty?: boolean;
   /** Ignora danni e test di stabilità da caduta (es. unità con jet-pack). */
   ignoreFallDamage?: boolean;
   /** Caselle occupate da altre unità (non attraversabili né occupabili). */
@@ -140,11 +142,12 @@ export function evaluateVerticalStep(
   toTile: TileData,
   options: Pick<
     PathfindingOptions,
-    'allowDrops' | 'maxClimbPerStep' | 'ignoreFallDamage' | 'extraCostFn'
+    'allowDrops' | 'maxClimbPerStep' | 'ignoreClimbPenalty' | 'ignoreFallDamage' | 'extraCostFn'
   > = {},
 ): StepTransitionInfo {
   const maxClimb = options.maxClimbPerStep ?? STANDARD_MAX_CLIMB;
   const allowDrops = options.allowDrops ?? true;
+  const ignoreClimbPenalty = options.ignoreClimbPenalty ?? false;
   const ignoreFall = options.ignoreFallDamage ?? false;
   const delta = toTile.elevation - fromTile.elevation;
 
@@ -175,7 +178,7 @@ export function evaluateVerticalStep(
     };
   }
 
-  const climbPenalty = delta > 0 ? delta : 0;
+  const climbPenalty = !ignoreClimbPenalty && delta > 0 ? delta : 0;
   const extraCost = options.extraCostFn ? Math.max(0, options.extraCostFn(fromTile, toTile)) : 0;
   const stepCost = 1 + climbPenalty + extraCost;
 
