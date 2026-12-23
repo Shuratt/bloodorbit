@@ -15,10 +15,11 @@
 - [x] Evidenziazione interattiva su griglia (hover, range movimento, anteprima percorso e bersagli)
 
 ## Fase 3 — Classi, Regole Sportive & Combattimento
-- [ ] Catalogo completo delle 6 Classi (`Cyber-Orc Enforcer`, `Neon-Elf Striker`, `Technomancer Weaver`, `Chrome-Dwarf Warden`, `Valkyrie Jet-Blitzer`, `Synth-Goblin Quarterback`)
-- [ ] Meccaniche Blood Bowl: Tackle Zones, calcolo Dodge %, Knockdown, armatura e KO timer
-- [ ] Sistema abilità attive con cooldown e risoluzione effetti su verticalità/spostamento
-- [ ] Regole Cattura la Bandiera: raccolta, drop su Knockdown, passaggio e segnatura
+- [x] Catalogo completo delle 6 Classi (`Cyber-Orc Enforcer`, `Neon-Elf Striker`, `Technomancer Weaver`, `Chrome-Dwarf Warden`, `Valkyrie Jet-Blitzer`, `Synth-Goblin Quarterback`) e pool di 10 atleti reclutabili (`src/entities/rosterPool.ts`)
+- [x] Modelli 3D procedurali con silhouette dedicate per le 6 classi, 2 Bandiere Energetiche e animazioni tweening (`src/entities/UnitMeshFactory.ts`)
+- [x] Meccaniche Blood Bowl: Tackle Zones, calcolo Dodge %, Knockdown, armatura, spinte/cadute e KO timer di 2 turni (`src/rules/tackleZones.ts`, `src/rules/combat.ts`)
+- [x] Sistema abilità attive/passive con cooldown e risoluzione effetti su verticalità/spostamento (`src/rules/abilities.ts`)
+- [x] Regole Cattura la Bandiera: raccolta automatica, drop su Knockdown, ritorno in base, passaggio/Handoff con scatter e segnatura (`src/rules/flagRules.ts`)
 
 ## Fase 4 — Loop Partita, Draft & Deployment
 - [ ] State machine completa (`DRAFT` -> `DEPLOYMENT` -> `PLAYER_TURN`/`AI_TURN` -> `ROUND_END` -> `MATCH_OVER`)

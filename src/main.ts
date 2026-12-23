@@ -8,17 +8,32 @@ import {
   findWarpTwin,
   getDeployableTiles,
   getElevationAdvantage,
+  getFlagBaseTile,
   getJumpPadTargets,
   getReachableTiles,
   getTile,
+  gridToWorld,
   hasLineOfSight,
   isHighGround,
 } from './board';
 import type { ReachableTileInfo } from './board';
 import { RaycasterManager, SceneManager } from './core';
-import type { GridCoord, TileData } from './types/game';
+import {
+  ROSTER_POOL,
+  createFlagMesh,
+  createUnitFromTemplate,
+  createUnitMesh,
+} from './entities';
+import type { FlagVisualHandle, UnitVisualHandle } from './entities';
+import {
+  calculateDodgeChance,
+  getTackleZoneTiles,
+  getUnitAt,
+  previewBlock,
+} from './rules';
+import type { GridCoord, TileData, UnitInstance } from './types/game';
 
-type ExplorerMode = 'MOVE' | 'LOS' | 'ZONES';
+type ExplorerMode = 'MOVE' | 'LOS' | 'ZONES' | 'UNITS';
 
 function formatTileTags(tile: TileData): string {
   const tags: string[] = [`h=${tile.elevation}`];
@@ -52,14 +67,85 @@ function bootstrap(): () => void {
   });
   raycaster.setTargets(arenaView.getRaycastTargets());
 
-  // Stato interattivo di esplorazione Fase 2
-  let mode: ExplorerMode = 'MOVE';
+  // Stato interattivo di esplorazione Fase 2 & 3
+  let mode: ExplorerMode = 'UNITS';
   let movBudget = 5;
   let originCoord: GridCoord = { x: 2, z: 4 };
   let hoveredCoord: GridCoord | null = null;
   let reachableMap: Map<string, ReachableTileInfo> = new Map();
 
-  // HUD di test interattivo Fase 2
+  // Showcase Fase 3: 6 Classi Cyber-Fantasy + 2 Bandiere Energetiche
+  const showcaseGroup = new THREE.Group();
+  sceneManager.scene.add(showcaseGroup);
+
+  const playerFlagBase = getFlagBaseTile(board, 'PLAYER');
+  const aiFlagBase = getFlagBaseTile(board, 'AI');
+  const flagVisuals: FlagVisualHandle[] = [
+    createFlagMesh('PLAYER'),
+    createFlagMesh('AI'),
+  ];
+  if (playerFlagBase) {
+    flagVisuals[0]?.setWorldPosition(
+      gridToWorld(playerFlagBase.coord, playerFlagBase.elevation, 0),
+    );
+  }
+  if (aiFlagBase) {
+    flagVisuals[1]?.setWorldPosition(
+      gridToWorld(aiFlagBase.coord, aiFlagBase.elevation, 0),
+    );
+  }
+  for (const fv of flagVisuals) {
+    showcaseGroup.add(fv.root);
+  }
+
+  const showcaseSpecs: Array<{
+    templateIndex: number;
+    team: 'PLAYER' | 'AI';
+    coord: GridCoord;
+    hasFlag?: boolean;
+    knockedDown?: boolean;
+  }> = [
+    { templateIndex: 6, team: 'PLAYER', coord: { x: 5, z: 4 } }, // Cyber-Orc Enforcer
+    { templateIndex: 3, team: 'PLAYER', coord: { x: 7, z: 2 }, hasFlag: true }, // Neon-Elf Striker (Portatore)
+    { templateIndex: 4, team: 'PLAYER', coord: { x: 3, z: 2 } }, // Technomancer Weaver
+    { templateIndex: 5, team: 'AI', coord: { x: 11, z: 4 } }, // Chrome-Dwarf Warden
+    { templateIndex: 8, team: 'AI', coord: { x: 8, z: 3 } }, // Valkyrie Jet-Blitzer
+    { templateIndex: 0, team: 'AI', coord: { x: 10, z: 6 }, knockedDown: true }, // Synth-Goblin QB (Knockdown)
+  ];
+
+  const showcaseUnits: UnitInstance[] = [];
+  const unitVisuals = new Map<string, UnitVisualHandle>();
+
+  showcaseSpecs.forEach((spec, idx) => {
+    const template = ROSTER_POOL[spec.templateIndex];
+    if (!template) return;
+    const tile = getTile(board, spec.coord);
+    const unit = createUnitFromTemplate(template, {
+      id: `showcase-${idx}`,
+      team: spec.team,
+      position: spec.coord,
+      elevation: tile?.elevation ?? 0,
+    });
+    unit.hasFlag = Boolean(spec.hasFlag);
+    unit.isKnockedDown = Boolean(spec.knockedDown);
+    showcaseUnits.push(unit);
+
+    const visual = createUnitMesh(unit.classId, unit.team, {
+      coord: unit.position,
+      elevation: unit.elevation,
+      hasFlag: unit.hasFlag,
+      isKnockedDown: unit.isKnockedDown,
+    });
+    unitVisuals.set(unit.id, visual);
+    showcaseGroup.add(visual.root);
+  });
+
+  if (showcaseSpecs.some((s) => s.hasFlag)) {
+    flagVisuals[1]?.setStatus('CARRIED');
+  }
+  let selectedShowcaseUnitId: string | null = showcaseUnits[1]?.id ?? null;
+
+  // HUD di test interattivo Fase 2 & 3
   const hud = document.createElement('div');
   hud.className = 'core-hud';
   hud.innerHTML = `
@@ -68,9 +154,10 @@ function bootstrap(): () => void {
       <button type="button" class="hud-btn hud-btn--active" id="btn-grid-toggle">Griglia [G]: ON</button>
     </div>
     <div class="core-hud__controls">
-      <button type="button" class="hud-btn hud-btn--active" data-mode="MOVE">[1] A* 3D</button>
+      <button type="button" class="hud-btn" data-mode="MOVE">[1] A* 3D</button>
       <button type="button" class="hud-btn" data-mode="LOS">[2] LoS / Quota</button>
       <button type="button" class="hud-btn" data-mode="ZONES">[3] Zone & Deploy</button>
+      <button type="button" class="hud-btn hud-btn--active" data-mode="UNITS">[4] Classi & Regole</button>
     </div>
     <div class="core-hud__subrow" id="mov-controls">
       <span>Budget MOV:</span>
@@ -157,13 +244,32 @@ function bootstrap(): () => void {
         }
       }
       arenaView.setHighlights('PASS', clearTargets);
-    } else {
+    } else if (mode === 'ZONES') {
       const playerDeploy = getDeployableTiles(board, 'PLAYER').map((t) => t.coord);
       const aiDeploy = getDeployableTiles(board, 'AI').map((t) => t.coord);
       arenaView.setHighlights('DEPLOY', playerDeploy);
       arenaView.setHighlights('ATTACK', aiDeploy);
+    } else {
+      const selected = showcaseUnits.find((u) => u.id === selectedShowcaseUnitId) ?? null;
+      for (const [id, visual] of unitVisuals.entries()) {
+        visual.setSelected(id === selectedShowcaseUnitId);
+      }
+
+      if (selected) {
+        arenaView.setHighlights('ORIGIN', [selected.position]);
+        const enemyTeam = selected.team === 'PLAYER' ? 'AI' : 'PLAYER';
+        const enemyTZ = getTackleZoneTiles(board, showcaseUnits, enemyTeam);
+        arenaView.setHighlights('ATTACK', enemyTZ);
+
+        const moveTargets = getReachableTiles(board, selected.position, selected.stats.mov);
+        arenaView.setHighlights(
+          'MOVE',
+          Array.from(moveTargets.values()).map((info) => info.coord),
+        );
+      }
     }
 
+    showcaseGroup.visible = mode === 'UNITS';
     updateHoverFeedback();
   };
 
@@ -176,7 +282,9 @@ function bootstrap(): () => void {
             ? `Raggiungibili con ${movBudget} MOV: ${reachableMap.size} caselle.`
             : mode === 'LOS'
               ? 'Passa il cursore su una casella per verificare LoS e High Ground.'
-              : 'Blu: Deploy PLAYER · Rosso: Deploy AI · Passa su una zona speciale.';
+              : mode === 'ZONES'
+                ? 'Blu: Deploy PLAYER · Rosso: Deploy AI · Passa su una zona speciale.'
+                : 'Showcase 6 Classi 3D + 2 Bandiere: clicca un atleta o passa sulle Tackle Zones.';
       }
       if (zoneInfoEl) zoneInfoEl.innerHTML = '';
       arenaView.setPathPreview(null, null);
@@ -265,7 +373,7 @@ function bootstrap(): () => void {
             : `<span class="core-hud__badge badge--special">Pari Quota</span>`;
         tacticalEl.innerHTML = `${losBadge} ${hgLabel}`;
       }
-    } else {
+    } else if (mode === 'ZONES') {
       arenaView.clearHighlights('JUMP');
       arenaView.clearHighlights('WARP');
       if (hoveredTile.specialZone === 'JUMP_PAD') {
@@ -286,6 +394,35 @@ function bootstrap(): () => void {
         tacticalEl.textContent = `Schieramento: ${
           hoveredTile.deploymentTeam ?? 'Zona Neutrale Contesa'
         }`;
+      }
+    } else {
+      const hoveredUnit = getUnitAt(showcaseUnits, hoveredCoord);
+      const selected = showcaseUnits.find((u) => u.id === selectedShowcaseUnitId) ?? null;
+
+      if (hoveredUnit && tacticalEl) {
+        const blockPrev =
+          selected && hoveredUnit.team !== selected.team
+            ? previewBlock(showcaseUnits, selected, hoveredUnit)
+            : null;
+        tacticalEl.innerHTML =
+          `<strong>${hoveredUnit.name}</strong> (${hoveredUnit.role}) · ` +
+          `HP ${hoveredUnit.stats.hp}/${hoveredUnit.stats.maxHp} · MOV ${hoveredUnit.stats.mov} · FOR ${hoveredUnit.stats.for} · AGI ${hoveredUnit.stats.agi} · ARM ${hoveredUnit.stats.arm}` +
+          (hoveredUnit.isKnockedDown ? ' <span class="core-hud__badge badge--warn">ATTERRATO</span>' : '') +
+          (hoveredUnit.hasFlag ? ' <span class="core-hud__badge badge--ok">PORTATORE</span>' : '') +
+          (blockPrev?.valid
+            ? ` · <span class="core-hud__badge badge--danger">Placcaggio: ${blockPrev.expectedDamage} Dmg / KD ${blockPrev.knockdownChancePercent}%</span>`
+            : '');
+      } else if (selected && tacticalEl) {
+        const dodge = calculateDodgeChance(
+          board,
+          showcaseUnits,
+          selected,
+          selected.position,
+          hoveredCoord,
+        );
+        tacticalEl.innerHTML = dodge.required
+          ? `${selected.name} → Dodge in uscita: <span class="core-hud__badge badge--warn">${dodge.chancePercent}%</span> (${dodge.breakdown.join(', ')})`
+          : `${selected.name}: movimento libero senza Tackle Zones su (${selected.position.x}, ${selected.position.z}).`;
       }
     }
   };
@@ -327,6 +464,7 @@ function bootstrap(): () => void {
     if (event.key === '1') setMode('MOVE');
     if (event.key === '2') setMode('LOS');
     if (event.key === '3') setMode('ZONES');
+    if (event.key === '4') setMode('UNITS');
   };
   window.addEventListener('keydown', handleModeHotkeys);
 
@@ -352,12 +490,43 @@ function bootstrap(): () => void {
     const tile = getTile(board, coord);
     if (!tile || tile.hasPillar) return;
 
+    if (mode === 'UNITS') {
+      const clickedUnit = getUnitAt(showcaseUnits, coord);
+      if (clickedUnit) {
+        selectedShowcaseUnitId = clickedUnit.id;
+        refreshModeHighlights();
+        return;
+      }
+
+      const selected = showcaseUnits.find((u) => u.id === selectedShowcaseUnitId);
+      const visual = selected ? unitVisuals.get(selected.id) : undefined;
+      if (selected && visual && !selected.isKnockedDown) {
+        const path = findPath(board, selected.position, coord, selected.stats.mov);
+        if (path && path.path.length > 0) {
+          const prevOrigin = { ...selected.position };
+          const prevElev = selected.elevation;
+          selected.position = { ...coord };
+          selected.elevation = tile.elevation;
+          visual.playMovePath(prevOrigin, prevElev, path.path, () => {
+            refreshModeHighlights();
+          });
+        }
+      }
+      return;
+    }
+
     originCoord = coord;
     refreshModeHighlights();
   });
 
-  const unsubUpdate = sceneManager.onUpdate((_dt, elapsed) => {
+  const unsubUpdate = sceneManager.onUpdate((dt, elapsed) => {
     arenaView.update(elapsed);
+    for (const fv of flagVisuals) {
+      fv.update(elapsed);
+    }
+    for (const uv of unitVisuals.values()) {
+      uv.update(dt, elapsed);
+    }
   });
 
   syncGridButton(arenaView.isGridVisible());
@@ -370,6 +539,12 @@ function bootstrap(): () => void {
     unsubHover();
     unsubClick();
     unsubUpdate();
+    for (const fv of flagVisuals) {
+      fv.dispose();
+    }
+    for (const uv of unitVisuals.values()) {
+      uv.dispose();
+    }
     raycaster.dispose();
     arenaView.dispose();
     sceneManager.dispose();
