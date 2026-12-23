@@ -134,6 +134,7 @@ function bootstrap(): () => void {
       let visual = unitVisuals.get(unit.id);
       if (!visual) {
         visual = createUnitMesh(unit.classId, unit.team, {
+          athleteId: unit.templateId,
           coord: unit.position,
           elevation: unit.elevation,
           hasFlag: unit.hasFlag,
@@ -452,6 +453,9 @@ function bootstrap(): () => void {
       const accent = getClassDefinition(ev.classId).accentColorHex;
       const fromWorld = gridToWorld(ev.from, ev.fromElev, 0);
       const toWorld = gridToWorld(ev.to, ev.toElev, 0);
+      const casterVis = unitVisuals.get(ev.casterId);
+      casterVis?.playAbilityCast(toWorld);
+
       if (
         ev.abilityId === 'blink_skate' ||
         ev.abilityId === 'phase_swap' ||

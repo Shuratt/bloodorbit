@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 export interface SceneManagerOptions {
   container: HTMLElement;
@@ -57,6 +58,7 @@ export class SceneManager {
   private animationFrameId: number | null = null;
   private transition: CameraTransition | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private disposed = false;
 
   constructor(options: SceneManagerOptions) {
@@ -97,6 +99,7 @@ export class SceneManager {
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.configureControls();
+    this.setupEnvironment();
     this.setupLighting();
     this.bindEvents();
   }
@@ -126,13 +129,24 @@ export class SceneManager {
     this.controls.update();
   }
 
+  private setupEnvironment(): void {
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    pmremGenerator.compileEquirectangularShader();
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.78;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
+  }
+
   private setupLighting(): void {
-    // Luce ambientale emisferica per mantenere leggibile la griglia nelle ombre
-    const hemiLight = new THREE.HemisphereLight(0x88ccff, 0x180e24, 0.55);
+    // Luce ambientale emisferica calibrata per leggere armature e dettagli in ombra
+    const hemiLight = new THREE.HemisphereLight(0xb8e0ff, 0x263252, 0.92);
     this.scene.add(hemiLight);
 
     // Luce principale da stadio (ombra morbida)
-    const stadiumKey = new THREE.DirectionalLight(0xf3f7ff, 2.2);
+    const stadiumKey = new THREE.DirectionalLight(0xf6f9ff, 2.35);
     stadiumKey.position.set(8, 18, 10);
     stadiumKey.castShadow = true;
     stadiumKey.shadow.mapSize.set(2048, 2048);
@@ -146,10 +160,20 @@ export class SceneManager {
     stadiumKey.shadow.normalBias = 0.025;
     this.scene.add(stadiumKey);
 
-    // Luce secondaria da stadio sul lato opposto per staccare i volumi
-    const stadiumFill = new THREE.DirectionalLight(0x9bb8ff, 0.75);
-    stadiumFill.position.set(-10, 12, -10);
+    // Luce di riempimento frontale/opposta morbida
+    const stadiumFill = new THREE.DirectionalLight(0xa4c4ff, 0.95);
+    stadiumFill.position.set(-10, 12, 11);
     this.scene.add(stadiumFill);
+
+    // Rim Light fredda posteriore-sinistra (stacca silhouette e bordi metallici)
+    const coolRimLight = new THREE.DirectionalLight(0x78e8ff, 1.45);
+    coolRimLight.position.set(-12, 9.5, -13);
+    this.scene.add(coolRimLight);
+
+    // Rim Light calda posteriore-destra (contrasto cromatico su corazze e metalli)
+    const warmRimLight = new THREE.DirectionalLight(0xff9c6e, 1.25);
+    warmRimLight.position.set(13, 8.5, -12);
+    this.scene.add(warmRimLight);
 
     // Accenti neon Ciano (metà campo PLAYER) e Cremisi (metà campo AI)
     const cyanAccent = new THREE.PointLight(0x00f0ff, 34, 26, 1.45);
@@ -160,8 +184,8 @@ export class SceneManager {
     crimsonAccent.position.set(9.5, 5.5, 0);
     this.scene.add(crimsonAccent);
 
-    // Sottile luce zenitale neutra sul centro campo per la zona bandiera
-    const centerSpot = new THREE.SpotLight(0xffffff, 24, 28, Math.PI / 5, 0.55, 1.4);
+    // Luce zenitale neutra sul centro campo per la zona bandiera
+    const centerSpot = new THREE.SpotLight(0xffffff, 26, 28, Math.PI / 5, 0.55, 1.4);
     centerSpot.position.set(0, 14, 0);
     centerSpot.target.position.set(0, 0, 0);
     this.scene.add(centerSpot);
@@ -450,6 +474,9 @@ export class SceneManager {
 
     this.updateCallbacks.clear();
     this.controls.dispose();
+    this.scene.environment = null;
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

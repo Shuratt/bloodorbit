@@ -43,3 +43,9 @@
 - [x] Panning fluido continuo camera con `W, A, S, D` proiettato sul piano `XZ` (traslazione sincronizzata di `camera.position` e `controls.target`, clamping morbido, disattivazione fuori vista 3D/input e `Reset Vista (C)` completo)
 - [x] Differenziazione totale dei 10 atleti in `ROSTER_POOL`: 10 Abilità Attive uniche e 10 Tratti Passivi unici (`Phase Swap` + `Mag-Catcher`, `Mirage Decoy` + `Feather-Step`, `Photon Lance` + `Tailwind Aura`, `Seismic Stomp` + `Reactive Plating` oltre ai 6 kit originali)
 - [x] Supporto completo in regole (`src/rules/`), IA (`src/ai/`), rendering 3D ologrammi esca (`src/entities/UnitMeshFactory.ts`), UI (`DraftOverlay`, `MatchHud`, `WorldOverlays`) e documentazione (`SPEC.md`, `PROGRESS.md`) + verifica `npm run build`
+
+## Fase 8 — Illuminazione PBR, Sculture 3D Uniche & Anteprima Turntable
+- [x] Fix illuminazione PBR in `src/core/SceneManager.ts` (`PMREMGenerator` + `RoomEnvironment`, `HemisphereLight` calibrata, Rim Lights direzionali fredda/calda) e correzione z-fighting tra blocchi elevati, Zone Speciali e overlay in `src/board/ArenaView.ts` e `src/board/specialZones.ts`
+- [x] Sistema anatomico procedurale gerarchico (`pelvis -> torso -> head / leftArm / rightArm / dorsalRig + leftLeg / rightLeg`) con geometrie composte (`CapsuleGeometry`, `LatheGeometry`, `ExtrudeGeometry` smussate, `TubeGeometry`, `OctahedronGeometry`/`IcosahedronGeometry`) e 10 modelli 3D unici mappati per `athleteId` (`src/entities/sculptures/`)
+- [x] Animazioni procedurali articolate in `src/entities/UnitMeshFactory.ts` (idle respirazione + oscillazione rig, corsa inclinata con braccia/gambe alternate, impatto/placcaggio, knockdown articolato e posa attivazione abilità)
+- [x] Renderer riutilizzabile `AthleteTurntablePreview` (`src/ui/AthleteTurntablePreview.ts`) integrato nelle card Draft (`DraftOverlay`) e nella Scheda Atleta (`MatchHud`) con pool WebGL condiviso anti-leak e `dispose()` pulito + verifica `npm run build`

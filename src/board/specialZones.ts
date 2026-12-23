@@ -220,7 +220,7 @@ function buildRollerBoostVisual(): SpecialZoneVisual {
 
   // 3 coppie di chevron direzionali pulsanti lungo la corsia
   const chevrons: THREE.MeshStandardMaterial[] = [];
-  const barGeo = new THREE.BoxGeometry(0.06, 0.025, 0.28);
+  const barGeo = new THREE.BoxGeometry(0.055, 0.02, 0.24);
 
   for (let i = 0; i < 3; i++) {
     const mat = new THREE.MeshStandardMaterial({
@@ -234,12 +234,12 @@ function buildRollerBoostVisual(): SpecialZoneVisual {
 
     const xOffset = (i - 1) * 0.24;
     const upper = new THREE.Mesh(barGeo, mat);
-    upper.position.set(xOffset, 0.035, -0.09);
+    upper.position.set(xOffset, 0.042, -0.1);
     upper.rotation.y = Math.PI / 4;
     group.add(upper);
 
     const lower = new THREE.Mesh(barGeo, mat);
-    lower.position.set(xOffset, 0.035, 0.09);
+    lower.position.set(xOffset, 0.042, 0.1);
     lower.rotation.y = -Math.PI / 4;
     group.add(lower);
   }
@@ -274,6 +274,10 @@ function buildWarpConduitVisual(): SpecialZoneVisual {
     transparent: true,
     opacity: 0.45,
     side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const portalDisc = new THREE.Mesh(
     new THREE.CircleGeometry(0.3, 24).rotateX(-Math.PI / 2),
@@ -380,23 +384,23 @@ function buildPlasmaHazardVisual(): SpecialZoneVisual {
     emissiveIntensity: 1.65,
     roughness: 0.25,
   });
-  const plasmaPool = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.025, 0.8), plasmaPoolMat);
-  plasmaPool.position.y = 0.014;
+  const plasmaPool = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.02, 0.8), plasmaPoolMat);
+  plasmaPool.position.y = 0.011;
   group.add(plasmaPool);
 
-  // Griglia metallica protettiva instabile sopra il plasma
+  // Griglia metallica protettiva instabile sopra il plasma (sfalsata in Y per evitare z-fighting agli incroci)
   const grateMat = new THREE.MeshStandardMaterial({
-    color: 0x161b26,
+    color: 0x263145,
     metalness: 0.85,
-    roughness: 0.3,
+    roughness: 0.28,
   });
   for (const offset of [-0.26, 0, 0.26]) {
-    const barX = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.035, 0.06), grateMat);
-    barX.position.set(0, 0.032, offset);
+    const barX = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.02, 0.06), grateMat);
+    barX.position.set(0, 0.028, offset);
     group.add(barX);
 
-    const barZ = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.035, 0.84), grateMat);
-    barZ.position.set(offset, 0.032, 0);
+    const barZ = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.02, 0.84), grateMat);
+    barZ.position.set(offset, 0.04, 0);
     group.add(barZ);
   }
 

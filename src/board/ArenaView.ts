@@ -35,15 +35,15 @@ const HIGHLIGHT_STYLES: Record<
   TileHighlightCategory,
   { color: number; opacity: number; yLift: number }
 > = {
-  MOVE: { color: ARENA_COLORS.playerNeon, opacity: 0.34, yLift: 0.015 },
-  MOVE_FALL: { color: ARENA_COLORS.amberWarn, opacity: 0.42, yLift: 0.016 },
-  ATTACK: { color: ARENA_COLORS.aiNeon, opacity: 0.44, yLift: 0.018 },
-  PASS: { color: 0xffd54f, opacity: 0.46, yLift: 0.019 },
-  DEPLOY: { color: 0x4b93ff, opacity: 0.34, yLift: 0.014 },
-  JUMP: { color: ARENA_COLORS.emeraldNeon, opacity: 0.44, yLift: 0.017 },
-  WARP: { color: ARENA_COLORS.arcaneViolet, opacity: 0.44, yLift: 0.017 },
-  ORIGIN: { color: 0xffffff, opacity: 0.48, yLift: 0.02 },
-  TARGET: { color: ARENA_COLORS.amberWarn, opacity: 0.5, yLift: 0.021 },
+  MOVE: { color: ARENA_COLORS.playerNeon, opacity: 0.34, yLift: 0.022 },
+  MOVE_FALL: { color: ARENA_COLORS.amberWarn, opacity: 0.42, yLift: 0.024 },
+  ATTACK: { color: ARENA_COLORS.aiNeon, opacity: 0.44, yLift: 0.026 },
+  PASS: { color: 0xffd54f, opacity: 0.46, yLift: 0.027 },
+  DEPLOY: { color: 0x4b93ff, opacity: 0.34, yLift: 0.021 },
+  JUMP: { color: ARENA_COLORS.emeraldNeon, opacity: 0.44, yLift: 0.025 },
+  WARP: { color: ARENA_COLORS.arcaneViolet, opacity: 0.44, yLift: 0.025 },
+  ORIGIN: { color: 0xffffff, opacity: 0.48, yLift: 0.029 },
+  TARGET: { color: ARENA_COLORS.amberWarn, opacity: 0.5, yLift: 0.031 },
 };
 
 /**
@@ -91,6 +91,9 @@ export class ArenaView {
       opacity: 0.24,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
     });
     this.hoverBorderMat = new THREE.LineBasicMaterial({
       color: 0xffffff,
@@ -203,9 +206,10 @@ export class ArenaView {
       return;
     }
 
+    const specialLift = tile.specialZone && !tile.hasPillar ? 0.036 : 0;
     const y = tile.hasPillar
-      ? getTileSurfaceY(tile.elevation) + PILLAR_WORLD_HEIGHT + 0.025
-      : getTileSurfaceY(tile.elevation) + 0.024;
+      ? getTileSurfaceY(tile.elevation) + PILLAR_WORLD_HEIGHT + 0.028
+      : getTileSurfaceY(tile.elevation) + 0.034 + specialLift;
     const pos = gridToWorld(coord, 0, y);
     this.hoverGroup.position.copy(pos);
 
@@ -587,8 +591,8 @@ export class ArenaView {
     // Geometrie riutilizzate per i blocchi stratificati stile Santorini cyber-arcano
     const basePlateGeo = new THREE.BoxGeometry(0.95, 0.04, 0.95);
     const tierBodyGeo = new THREE.BoxGeometry(0.94, ELEVATION_STEP_HEIGHT - 0.04, 0.94);
-    const tierSeamGeo = new THREE.BoxGeometry(0.97, 0.04, 0.97);
-    const capPlateGeo = new THREE.BoxGeometry(0.92, 0.045, 0.92);
+    const tierSeamGeo = new THREE.BoxGeometry(0.97, 0.032, 0.97);
+    const capPlateGeo = new THREE.BoxGeometry(0.92, 0.044, 0.92);
     const runeInlayGeo = new THREE.RingGeometry(0.24, 0.285, 4).rotateX(-Math.PI / 2);
 
     this.sharedGeometries.push(
@@ -654,13 +658,14 @@ export class ArenaView {
               tierSeamGeo,
               tier === tile.elevation ? rimMaterials[tile.elevation] : tierSeamMat,
             );
-            seam.position.y = tierBottom + ELEVATION_STEP_HEIGHT - 0.02;
+            // Posizionato leggermente sotto la quota superiore del cap per evitare z-fighting coplanare
+            seam.position.y = tierBottom + ELEVATION_STEP_HEIGHT - 0.03;
             seam.receiveShadow = true;
             tileGroup.add(seam);
           }
 
           const cap = new THREE.Mesh(capPlateGeo, topMaterials[tile.elevation]);
-          cap.position.y = getTileSurfaceY(tile.elevation) - 0.0225;
+          cap.position.y = getTileSurfaceY(tile.elevation) - 0.022;
           cap.castShadow = true;
           cap.receiveShadow = true;
           cap.userData.coord = tile.coord;
@@ -682,9 +687,13 @@ export class ArenaView {
             transparent: true,
             opacity: 0.42,
             side: THREE.DoubleSide,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
           });
           const rune = new THREE.Mesh(runeInlayGeo, runeMat);
-          rune.position.y = surfaceY + 0.006;
+          rune.position.y = surfaceY + 0.008;
           rune.rotation.y = Math.PI / 4;
           tileGroup.add(rune);
         }
@@ -753,9 +762,12 @@ export class ArenaView {
       opacity: 0.14,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const fill = new THREE.Mesh(stripGeo, stripMat);
-    fill.position.y = surfaceY + 0.005;
+    fill.position.y = surfaceY + 0.008;
     tileGroup.add(fill);
 
     const barGeo = new THREE.BoxGeometry(0.08, 0.018, 0.88);
@@ -765,7 +777,7 @@ export class ArenaView {
       emissiveIntensity: 1.45,
     });
     const bar = new THREE.Mesh(barGeo, barMat);
-    bar.position.set(team === 'PLAYER' ? -0.4 : 0.4, surfaceY + 0.01, 0);
+    bar.position.set(team === 'PLAYER' ? -0.4 : 0.4, surfaceY + 0.014, 0);
     tileGroup.add(bar);
   }
 
@@ -908,7 +920,7 @@ export class ArenaView {
 
     for (const row of this.board) {
       for (const tile of row) {
-        const center = gridToWorld(tile.coord, tile.elevation, 0.009);
+        const center = gridToWorld(tile.coord, tile.elevation, 0.014);
         const y = center.y;
         const x0 = center.x - half;
         const x1 = center.x + half;
@@ -943,6 +955,7 @@ export class ArenaView {
       new THREE.PlaneGeometry(0.9 * TILE_SIZE, 0.9 * TILE_SIZE).rotateX(-Math.PI / 2),
       this.hoverFillMat,
     );
+    fill.renderOrder = 4;
     this.hoverGroup.add(fill);
 
     const h = 0.47;
@@ -980,7 +993,8 @@ export class ArenaView {
 
     const planeGeo = new THREE.PlaneGeometry(0.88, 0.88).rotateX(-Math.PI / 2);
 
-    for (const category of order) {
+    for (let catIdx = 0; catIdx < order.length; catIdx++) {
+      const category = order[catIdx]!;
       const coordsSet = this.highlightEntries.get(category);
       if (!coordsSet || coordsSet.size === 0) continue;
 
@@ -991,6 +1005,9 @@ export class ArenaView {
         opacity: style.opacity,
         side: THREE.DoubleSide,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2 - catIdx,
+        polygonOffsetUnits: -2 - catIdx,
       });
       const borderMat = new THREE.LineBasicMaterial({
         color: style.color,
@@ -1004,10 +1021,10 @@ export class ArenaView {
         'position',
         new THREE.Float32BufferAttribute(
           [
-            -h, 0.002, -h, h, 0.002, -h,
-            h, 0.002, -h, h, 0.002, h,
-            h, 0.002, h, -h, 0.002, h,
-            -h, 0.002, h, -h, 0.002, -h,
+            -h, 0.003, -h, h, 0.003, -h,
+            h, 0.003, -h, h, 0.003, h,
+            h, 0.003, h, -h, 0.003, h,
+            -h, 0.003, h, -h, 0.003, -h,
           ],
           3,
         ),
@@ -1018,13 +1035,16 @@ export class ArenaView {
         const tile = getTile(this.board, coord);
         if (!tile) continue;
 
-        const worldPos = gridToWorld(tile.coord, tile.elevation, style.yLift);
+        const specialLift = tile.specialZone && !tile.hasPillar ? 0.036 : 0;
+        const worldPos = gridToWorld(tile.coord, tile.elevation, style.yLift + specialLift);
         const fill = new THREE.Mesh(planeGeo.clone(), fillMat.clone());
         fill.position.copy(worldPos);
+        fill.renderOrder = 2;
         this.highlightsGroup.add(fill);
 
         const border = new THREE.LineSegments(borderGeo.clone(), borderMat.clone());
         border.position.copy(worldPos);
+        border.renderOrder = 3;
         this.highlightsGroup.add(border);
       }
 

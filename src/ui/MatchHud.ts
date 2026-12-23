@@ -13,7 +13,8 @@ import {
   previewBlock,
 } from '../rules';
 import type { MatchManager, PlayerCommandMode } from '../state';
-import type { ClassId, FlagState, GridCoord, TeamId } from '../types/game';
+import type { FlagState, GridCoord, TeamId, UnitInstance } from '../types/game';
+import { AthleteTurntablePreview } from './AthleteTurntablePreview';
 
 function escapeHtml(text: string): string {
   return text
@@ -37,23 +38,6 @@ function phaseLabel(phase: string): string {
       return 'PARTITA CONCLUSA';
     default:
       return phase;
-  }
-}
-
-function getClassSvgIcon(classId: ClassId): string {
-  switch (classId) {
-    case 'CYBER_ORC_ENFORCER':
-      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 9l2-5 3 3h4l3-3 2 5v6l-3 5H8l-3-5V9z"/><path d="M9 12h6M10 16h4"/></svg>`;
-    case 'NEON_ELF_STRIKER':
-      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z"/></svg>`;
-    case 'TECHNOMANCER_WEAVER':
-      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 20 7 20 17 12 22 4 17 4 7"/><circle cx="12" cy="12" r="3"/></svg>`;
-    case 'CHROME_DWARF_WARDEN':
-      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/><path d="M9 12h6"/></svg>`;
-    case 'VALKYRIE_JET_BLITZER':
-      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l4 6 6 2-5 4 1 6-6-3-6 3 1-6-5-4 6-2 4-6z"/></svg>`;
-    case 'SYNTH_GOBLIN_QB':
-      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M8 12h8M12 8v8"/></svg>`;
   }
 }
 
@@ -88,6 +72,8 @@ export class MatchHud {
   private readonly onResetCamera: () => void;
   private gridVisible = true;
   private hoveredCoord: GridCoord | null = null;
+  private readonly portraitHost: HTMLElement;
+  private portraitPreview: AthleteTurntablePreview | null = null;
 
   constructor(
     container: HTMLElement,
@@ -101,6 +87,9 @@ export class MatchHud {
     this.root = document.createElement('div');
     this.root.className = 'match-hud-layer';
     container.appendChild(this.root);
+
+    this.portraitHost = document.createElement('div');
+    this.portraitHost.className = 'bb-card__portrait-host';
 
     this.root.addEventListener('click', this.handleClick);
     this.render();
@@ -120,13 +109,21 @@ export class MatchHud {
     const state = this.manager.getState();
     const visible = state.phase !== 'DRAFT';
     this.root.style.display = visible ? 'block' : 'none';
-    if (!visible) return;
+    if (!visible) {
+      this.disposePortraitPreview();
+      return;
+    }
+
+    this.portraitHost.remove();
+
+    const displayedUnit =
+      state.phase === 'DEPLOYMENT' ? null : this.getDisplayedAthleteUnit();
 
     const topBarHtml = this.renderTopBar();
     const leftHtml =
       state.phase === 'DEPLOYMENT'
         ? this.renderDeploymentPanel()
-        : this.renderAthleteCardBottomLeft();
+        : this.renderAthleteCardBottomLeft(displayedUnit);
     const centerBarHtml =
       state.phase === 'DEPLOYMENT' ? '' : this.renderDuelystActionBar();
     const rightHtml = this.renderRightColumn();
@@ -140,7 +137,53 @@ export class MatchHud {
       ${modalHtml}
     `;
 
+    this.syncPortraitPreview(displayedUnit);
     this.renderHoverInspectorOnly();
+  }
+
+  private getDisplayedAthleteUnit(): UnitInstance | null {
+    const state = this.manager.getState();
+    return (
+      state.units.find((u) => u.id === state.selectedUnitId) ??
+      state.units.find((u) => u.team === 'PLAYER' && isUnitOnField(u)) ??
+      null
+    );
+  }
+
+  private syncPortraitPreview(unit: UnitInstance | null): void {
+    if (!unit) {
+      this.disposePortraitPreview();
+      return;
+    }
+    const slot = this.root.querySelector<HTMLElement>('#bb-card-portrait-slot');
+    if (!slot) {
+      this.disposePortraitPreview();
+      return;
+    }
+
+    if (!this.portraitPreview) {
+      this.portraitPreview = new AthleteTurntablePreview({
+        container: this.portraitHost,
+        athleteId: unit.templateId,
+        team: unit.team,
+        width: 78,
+        height: 78,
+        autoRotateSpeed: 0.78,
+        interactive: true,
+      });
+    } else {
+      this.portraitPreview.setAthlete(unit.templateId, unit.team);
+    }
+
+    slot.appendChild(this.portraitHost);
+  }
+
+  private disposePortraitPreview(): void {
+    if (this.portraitPreview) {
+      this.portraitPreview.dispose();
+      this.portraitPreview = null;
+    }
+    this.portraitHost.remove();
   }
 
   private formatFlagStatus(flag: FlagState): { text: string; badgeClass: string } {
@@ -258,12 +301,8 @@ export class MatchHud {
     `;
   }
 
-  private renderAthleteCardBottomLeft(): string {
+  private renderAthleteCardBottomLeft(unit: UnitInstance | null): string {
     const state = this.manager.getState();
-    const unit =
-      state.units.find((u) => u.id === state.selectedUnitId) ??
-      state.units.find((u) => u.team === 'PLAYER' && isUnitOnField(u)) ??
-      null;
 
     if (!unit) {
       return `
@@ -305,9 +344,7 @@ export class MatchHud {
     return `
       <section class="hud-panel bb-card ${teamBorderCls}" style="--class-accent: ${accent}">
         <div class="bb-card__head">
-          <div class="bb-card__portrait" title="${escapeHtml(def.displayName)}">
-            ${getClassSvgIcon(unit.classId)}
-          </div>
+          <div class="bb-card__portrait-3d" id="bb-card-portrait-slot" title="Anteprima 3D — trascina per ruotare"></div>
           <div class="bb-card__identity">
             <div class="bb-card__role-row">
               <span class="bb-card__role">${escapeHtml(unit.roleLabel || def.roleLabel)}</span>
@@ -772,6 +809,7 @@ export class MatchHud {
   };
 
   public dispose(): void {
+    this.disposePortraitPreview();
     this.root.removeEventListener('click', this.handleClick);
     this.root.remove();
   }

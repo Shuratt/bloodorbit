@@ -8,6 +8,7 @@ import {
 } from '../entities';
 import type { MatchManager } from '../state';
 import type { SportRole } from '../types/game';
+import { AthleteTurntablePreview } from './AthleteTurntablePreview';
 
 function escapeHtml(text: string): string {
   return text
@@ -39,6 +40,10 @@ export class DraftOverlay {
   private readonly root: HTMLElement;
   private readonly manager: MatchManager;
   private activeRoleFilter: 'ALL' | SportRole = 'ALL';
+  private readonly cardPreviews = new Map<
+    string,
+    { host: HTMLElement; preview: AthleteTurntablePreview }
+  >();
 
   constructor(container: HTMLElement, manager: MatchManager) {
     this.manager = manager;
@@ -54,7 +59,15 @@ export class DraftOverlay {
     const state = this.manager.getState();
     const isVisible = state.phase === 'DRAFT';
     this.root.style.display = isVisible ? 'flex' : 'none';
-    if (!isVisible) return;
+    if (!isVisible) {
+      this.disposeAllPreviews();
+      return;
+    }
+
+    // Scollega i host esistenti prima di ricostruire l'HTML così non vengono distrutti
+    for (const entry of this.cardPreviews.values()) {
+      entry.host.remove();
+    }
 
     const selectedRoster = this.manager.getDraftRoster('PLAYER');
     const selectedIds = new Set(selectedRoster.map((a) => a.id));
@@ -149,6 +162,52 @@ export class DraftOverlay {
         </div>
       </div>
     `;
+
+    this.mountCardPreviews(filteredPool);
+  }
+
+  private mountCardPreviews(visibleAthletes: ReadonlyArray<RosterAthleteTemplate>): void {
+    const visibleIds = new Set(visibleAthletes.map((a) => a.id));
+    for (const [id, entry] of this.cardPreviews.entries()) {
+      if (!visibleIds.has(id)) {
+        entry.preview.dispose();
+        entry.host.remove();
+        this.cardPreviews.delete(id);
+      }
+    }
+
+    for (const athlete of visibleAthletes) {
+      const slot = this.root.querySelector<HTMLElement>(
+        `[data-preview-slot="${athlete.id}"]`,
+      );
+      if (!slot) continue;
+
+      let entry = this.cardPreviews.get(athlete.id);
+      if (!entry) {
+        const host = document.createElement('div');
+        host.className = 'draft-card__preview-host';
+        const preview = new AthleteTurntablePreview({
+          container: host,
+          athleteId: athlete.id,
+          team: 'PLAYER',
+          width: 108,
+          height: 112,
+          autoRotateSpeed: 0.72,
+          interactive: true,
+        });
+        entry = { host, preview };
+        this.cardPreviews.set(athlete.id, entry);
+      }
+      slot.appendChild(entry.host);
+    }
+  }
+
+  private disposeAllPreviews(): void {
+    for (const entry of this.cardPreviews.values()) {
+      entry.preview.dispose();
+      entry.host.remove();
+    }
+    this.cardPreviews.clear();
   }
 
   private renderPoolCard(
@@ -175,15 +234,19 @@ export class DraftOverlay {
 
     return `
       <article class="draft-card ${isRecruited ? 'draft-card--selected' : ''}" style="--card-accent: ${accent}">
-        <div class="draft-card__top">
-          <div>
-            <div class="draft-card__class" style="color: ${accent}">${escapeHtml(def.displayName)} · ${escapeHtml(athlete.roleLabel)}</div>
-            <h3 class="draft-card__name">${escapeHtml(athlete.name)}</h3>
+        <div class="draft-card__hero">
+          <div class="draft-card__preview" data-preview-slot="${athlete.id}" title="Trascina per ruotare il modello 3D"></div>
+          <div class="draft-card__hero-info">
+            <div class="draft-card__top">
+              <div>
+                <div class="draft-card__class" style="color: ${accent}">${escapeHtml(def.displayName)} · ${escapeHtml(athlete.roleLabel)}</div>
+                <h3 class="draft-card__name">${escapeHtml(athlete.name)}</h3>
+              </div>
+              <div class="draft-card__cost">${athlete.cost} CR</div>
+            </div>
+            <p class="draft-card__desc">${escapeHtml(athlete.description)}</p>
           </div>
-          <div class="draft-card__cost">${athlete.cost} CR</div>
         </div>
-
-        <p class="draft-card__desc">${escapeHtml(athlete.description)}</p>
 
         <div class="draft-stats">
           <div class="draft-stat"><span>HP</span><strong>${stats.maxHp}</strong></div>
@@ -248,6 +311,7 @@ export class DraftOverlay {
   };
 
   public dispose(): void {
+    this.disposeAllPreviews();
     this.root.removeEventListener('click', this.handleClick);
     this.root.remove();
   }
