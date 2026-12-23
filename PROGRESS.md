@@ -9,10 +9,10 @@
 - [x] Implementazione `RaycasterManager` con test interattivo su piano 3D e verifica `npm run build`
 
 ## Fase 2 — Board 16×10, Verticalità & Pathfinding
-- [ ] Generazione mappa 16×10 con livelli di elevazione `0..3` e blocchi pilastro
-- [ ] Rendering 3D modulare di tile, bordi neon, endzone e 5 Zone Speciali (`Roller-Boost Pad`, `Warp Conduit`, `Jump Pad`, `Plasma Hazard`, `Arcane Nano-Node`)
-- [ ] Pathfinding tattico (BFS/A*) con vincoli di salto/dislivello, pilastri e costi Tackle Zone
-- [ ] Evidenziazione interattiva su griglia (hover, range movimento, anteprima percorso e bersagli)
+- [x] Generazione mappa 16×10 con livelli di elevazione `0..3` e blocchi pilastro
+- [x] Rendering 3D modulare di tile, bordi neon, endzone e 5 Zone Speciali (`Roller-Boost Pad`, `Warp Conduit`, `Jump Pad`, `Plasma Hazard`, `Arcane Nano-Node`)
+- [x] Pathfinding tattico (BFS/A*) con vincoli di salto/dislivello, pilastri e costi Tackle Zone
+- [x] Evidenziazione interattiva su griglia (hover, range movimento, anteprima percorso e bersagli)
 
 ## Fase 3 — Classi, Regole Sportive & Combattimento
 - [ ] Catalogo completo delle 6 Classi (`Cyber-Orc Enforcer`, `Neon-Elf Striker`, `Technomancer Weaver`, `Chrome-Dwarf Warden`, `Valkyrie Jet-Blitzer`, `Synth-Goblin Quarterback`)
