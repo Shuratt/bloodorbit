@@ -24,6 +24,7 @@ export {
 } from './UnitMeshFactory';
 export type {
   FlagVisualHandle,
+  UnitActionStatus,
   UnitVisualHandle,
   UnitVisualOptions,
 } from './UnitMeshFactory';

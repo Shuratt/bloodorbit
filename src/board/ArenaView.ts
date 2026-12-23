@@ -54,9 +54,10 @@ const HIGHLIGHT_STYLES: Record<
  */
 export class ArenaView {
   public readonly root = new THREE.Group();
-  public readonly board: TileData[][];
+  public board: TileData[][];
 
   private readonly pickTargets: THREE.Object3D[] = [];
+  private readonly tilesGroup = new THREE.Group();
   private readonly gridOverlayGroup = new THREE.Group();
   private readonly highlightsGroup = new THREE.Group();
   private readonly pathPreviewGroup = new THREE.Group();
@@ -98,12 +99,14 @@ export class ArenaView {
     });
     this.sharedMaterials.push(this.hoverFillMat, this.hoverBorderMat);
 
+    this.tilesGroup.name = 'arena-tiles';
     this.buildDioramaChassis();
     this.buildTilesAndFeatures();
     this.buildTacticalGridOverlay();
     this.buildHoverIndicator();
 
     this.gridOverlayGroup.visible = this.gridVisible;
+    this.root.add(this.tilesGroup);
     this.root.add(this.gridOverlayGroup);
     this.root.add(this.highlightsGroup);
     this.root.add(this.pathPreviewGroup);
@@ -113,6 +116,27 @@ export class ArenaView {
     if (this.bindGridHotkey) {
       window.addEventListener('keydown', this.handleKeyDown);
     }
+  }
+
+  /**
+   * Rigenera i blocchi 3D dell'arena e la griglia tattica dopo modifiche dinamiche
+   * (es. Tectonic Holo-Block, scadenza barriere o reset tra round).
+   */
+  public refreshBoard(nextBoard?: TileData[][]): void {
+    if (this.disposed) return;
+    if (nextBoard) {
+      this.board = nextBoard;
+    }
+
+    this.disposeGroupChildren(this.tilesGroup);
+    this.disposeGroupChildren(this.gridOverlayGroup);
+    this.pickTargets.length = 0;
+    this.animatedUpdaters.length = 0;
+
+    this.buildTilesAndFeatures();
+    this.buildTacticalGridOverlay();
+    this.rebuildHighlightMeshes();
+    this.setHoveredCoord(this.hoverCoord);
   }
 
   public getRaycastTargets(): THREE.Object3D[] {
@@ -544,8 +568,7 @@ export class ArenaView {
   }
 
   private buildTilesAndFeatures(): void {
-    const tilesGroup = new THREE.Group();
-    tilesGroup.name = 'arena-tiles';
+    const tilesGroup = this.tilesGroup;
 
     // Geometrie riutilizzate per i blocchi stratificati stile Santorini cyber-arcano
     const basePlateGeo = new THREE.BoxGeometry(0.95, 0.04, 0.95);
@@ -679,8 +702,6 @@ export class ArenaView {
         tilesGroup.add(tileGroup);
       }
     }
-
-    this.root.add(tilesGroup);
   }
 
   private createTopMaterial(elevation: ElevationLevel): THREE.MeshStandardMaterial {

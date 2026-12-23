@@ -22,10 +22,10 @@
 - [x] Regole Cattura la Bandiera: raccolta automatica, drop su Knockdown, ritorno in base, passaggio/Handoff con scatter e segnatura (`src/rules/flagRules.ts`)
 
 ## Fase 4 — Loop Partita, Draft & Deployment
-- [ ] State machine completa (`DRAFT` -> `DEPLOYMENT` -> `PLAYER_TURN`/`AI_TURN` -> `ROUND_END` -> `MATCH_OVER`)
-- [ ] Sistema Draft: budget 1000 Crediti, vincolo 4–6 atleti, validazione roster
-- [ ] Fase Deployment nella metà campo proprietaria e transizione a IGOUGO
-- [ ] Reset round al punto segnato (punteggio < 2) e proclamazione vincitore al meglio dei 3 punti
+- [x] State machine completa (`DRAFT` -> `DEPLOYMENT` -> `PLAYER_TURN`/`AI_TURN` -> `ROUND_END` -> `MATCH_OVER`) in `src/state/MatchManager.ts`
+- [x] Sistema Draft: budget 1000 Crediti, vincolo 4–6 atleti, validazione roster (`src/ui/DraftOverlay.ts`) e selettore IA preliminare (`src/ai/AIController.ts`)
+- [x] Fase Deployment nella metà campo proprietaria con panchina interattiva e transizione a IGOUGO (`PLAYER_TURN` <-> `AI_TURN`, `src/ui/MatchHud.ts`)
+- [x] Reset round al punto segnato (punteggio < 2) e proclamazione vincitore al meglio dei 3 punti (`MATCH_OVER` con riavvio al Draft)
 
 ## Fase 5 — Intelligenza Artificiale (IA)
 - [ ] Draft automatico bilanciato entro 1000 Crediti e Deployment tattico difensivo/offensivo

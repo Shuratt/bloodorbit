@@ -26,6 +26,8 @@ interface MoveSegment {
   isWarp: boolean;
 }
 
+export type UnitActionStatus = 'READY' | 'PARTIAL' | 'EXHAUSTED';
+
 /**
  * Controller procedurale di un modello 3D atleta (mesh + tweening leggero).
  */
@@ -38,6 +40,7 @@ export interface UnitVisualHandle {
   setSelected: (selected: boolean) => void;
   setHasFlag: (hasFlag: boolean) => void;
   setKnockedDown: (knockedDown: boolean, immediate?: boolean) => void;
+  setActionStatus: (status: UnitActionStatus) => void;
   setExhausted: (exhausted: boolean) => void;
   setKO: (isKO: boolean) => void;
   playMovePath: (
@@ -891,9 +894,24 @@ export function createUnitMesh(
   root.add(holoAura);
   holoAura.visible = false;
 
+  // Indicatore di stato attivazione IGOUGO (READY = attivo, PARTIAL = 1 azione rimasta, EXHAUSTED = agito)
+  const readyPipGeo = new THREE.OctahedronGeometry(0.065, 0);
+  geoms.push(readyPipGeo);
+  const readyPipMat = new THREE.MeshStandardMaterial({
+    color: palette.neon,
+    emissive: palette.neon,
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
+  });
+  mats.push(readyPipMat);
+  const readyPip = new THREE.Mesh(readyPipGeo, readyPipMat);
+  readyPip.position.set(0, 1.18, 0);
+  root.add(readyPip);
+
   // Stato di animazione
   let isSelected = false;
   let isKnockedDown = Boolean(options.isKnockedDown);
+  let actionStatus: UnitActionStatus = 'READY';
   let isExhausted = false;
   let isKO = Boolean(options.isKO);
   let hasFlag = Boolean(options.hasFlag);
@@ -909,6 +927,21 @@ export function createUnitMesh(
     holoAura.visible = show;
   };
 
+  const syncReadyIndicator = (): void => {
+    if (isKO || isKnockedDown || actionStatus === 'EXHAUSTED') {
+      readyPip.visible = false;
+    } else {
+      readyPip.visible = true;
+      const pipColor = actionStatus === 'PARTIAL' ? ARENA_COLORS.amberWarn : palette.neon;
+      readyPipMat.color.setHex(pipColor);
+      readyPipMat.emissive.setHex(pipColor);
+    }
+    baseRingMat.color.setHex(
+      actionStatus === 'EXHAUSTED' ? 0x4b5c78 : actionStatus === 'PARTIAL' ? ARENA_COLORS.amberWarn : palette.neon,
+    );
+    baseRingMat.opacity = actionStatus === 'EXHAUSTED' ? 0.28 : 0.85;
+  };
+
   const applyImmediateKnockdownPose = (down: boolean): void => {
     rig.rotation.x = down ? -Math.PI * 0.44 : 0;
     rig.position.y = down ? 0.14 : 0;
@@ -917,6 +950,7 @@ export function createUnitMesh(
   const setGridPosition = (coord: GridCoord, elevation: TileData['elevation']): void => {
     const world = gridToWorld(coord, elevation, 0);
     root.position.copy(world);
+    root.userData.coord = { x: coord.x, z: coord.z };
   };
 
   const setFacingDirection = (dx: number, dz: number): void => {
@@ -930,6 +964,7 @@ export function createUnitMesh(
   }
   setFacingDirection(team === 'PLAYER' ? 1 : -1, 0);
   syncFlagVisibility();
+  syncReadyIndicator();
   applyImmediateKnockdownPose(isKnockedDown);
   root.visible = !isKO;
 
@@ -963,6 +998,7 @@ export function createUnitMesh(
     setKnockedDown: (down, immediate = false) => {
       if (isKnockedDown === down && !immediate) return;
       isKnockedDown = down;
+      syncReadyIndicator();
       if (immediate) {
         applyImmediateKnockdownPose(down);
         return;
@@ -978,15 +1014,22 @@ export function createUnitMesh(
         rig.position.y = THREE.MathUtils.lerp(startY, endY, t);
       });
     },
+    setActionStatus: (status) => {
+      actionStatus = status;
+      isExhausted = status === 'EXHAUSTED';
+      syncReadyIndicator();
+    },
     setExhausted: (exhausted) => {
+      actionStatus = exhausted ? 'EXHAUSTED' : 'READY';
       isExhausted = exhausted;
-      baseRingMat.opacity = exhausted ? 0.35 : 0.78;
+      syncReadyIndicator();
     },
     setKO: (ko) => {
       isKO = ko;
       root.visible = !ko;
       selectionRing.visible = isSelected && !ko;
       syncFlagVisibility();
+      syncReadyIndicator();
     },
     playMovePath: (origin, originElevation, steps, onComplete) => {
       moveQueue.length = 0;
@@ -1148,7 +1191,11 @@ export function createUnitMesh(
         }
       }
 
-      // 4. Aura selezione & stendardo Portatore di Bandiera
+      // 4. Aura selezione, readiness pip & stendardo Portatore di Bandiera
+      if (readyPip.visible) {
+        readyPip.rotation.y = elapsedSeconds * 2.6;
+        readyPip.position.y = 1.18 + Math.sin(elapsedSeconds * 4.0) * 0.04;
+      }
       if (isSelected) {
         selectionRing.scale.setScalar(1 + Math.sin(elapsedSeconds * 5.2) * 0.06);
       }

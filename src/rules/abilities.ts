@@ -51,6 +51,10 @@ export interface MoveExecutionOptions {
   rng?: RngFn;
   rollerBoostUsed?: boolean;
   preferSafePath?: boolean;
+  /** Override opzionale del budget MOV (es. Scatto Extra +2 o MOV residui dopo rialzo). */
+  movBudgetOverride?: number;
+  /** Permette di eseguire uno spostamento anche se `hasMoved` è già true (es. Scatto Extra). */
+  ignoreHasMoved?: boolean;
 }
 
 export interface MoveExecutionResult {
@@ -139,7 +143,7 @@ export function executeUnitMove(
     };
   }
 
-  if (unit.hasMoved) {
+  if (unit.hasMoved && !options.ignoreHasMoved) {
     return {
       executed: false,
       reason: 'Movimento già consumato in questo turno.',
@@ -160,12 +164,15 @@ export function executeUnitMove(
   }
 
   let stoodUpFirst = false;
-  let availableMov = unit.stats.mov;
+  let availableMov = options.movBudgetOverride ?? unit.stats.mov;
 
   if (unit.isKnockedDown) {
     const standRes = standUpUnit(unit);
     stoodUpFirst = standRes.stoodUp;
-    availableMov = standRes.remainingMov;
+    availableMov =
+      options.movBudgetOverride !== undefined
+        ? Math.max(0, options.movBudgetOverride - standRes.movCost)
+        : standRes.remainingMov;
     logs.push(`${unit.name} si rialza da terra (costo ${standRes.movCost} MOV).`);
     if (availableMov <= 0) {
       return {
