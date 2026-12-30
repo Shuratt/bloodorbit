@@ -12,7 +12,7 @@ import {
   gridToWorld,
   hasLineOfSight,
 } from './board';
-import { RaycasterManager, SceneManager } from './core';
+import { RaycasterManager, SceneManager, SoundEngine } from './core';
 import { VFXManager } from './vfx';
 import {
   type DecoyVisualHandle,
@@ -52,6 +52,40 @@ function bootstrap(): () => void {
   }
 
   const manager = new MatchManager();
+  const soundEngine = new SoundEngine();
+
+  const AUTO_CAM_STORAGE_KEY = 'bloodorbit.camera.auto';
+  const SIGNATURE_CAM_ABILITIES = new Set([
+    'sky_dive_tackle',
+    'hydraulic_slam',
+    'mag_cannon_pass',
+    'phase_swap',
+    'seismic_stomp',
+  ]);
+  const readAutoCamFromStorage = (): boolean => {
+    try {
+      const raw = window.localStorage.getItem(AUTO_CAM_STORAGE_KEY);
+      if (raw === null) return true;
+      return raw !== '0' && raw !== 'false';
+    } catch {
+      return true;
+    }
+  };
+  let autoCameraEnabled = readAutoCamFromStorage();
+  const toggleAutoCamera = (): void => {
+    autoCameraEnabled = !autoCameraEnabled;
+    try {
+      window.localStorage.setItem(AUTO_CAM_STORAGE_KEY, autoCameraEnabled ? '1' : '0');
+    } catch {
+      // Ignora errori storage
+    }
+    matchHud.setAutoCameraEnabled(autoCameraEnabled);
+    soundEngine.playUiClick();
+  };
+  const toggleMute = (): void => {
+    soundEngine.toggleMute();
+  };
+
   const unitVisuals = new Map<string, UnitVisualHandle>();
   const decoyVisuals = new Map<string, DecoyVisualHandle>();
   const animatingUnitIds = new Set<string>();
@@ -152,7 +186,10 @@ function bootstrap(): () => void {
     domElement: sceneManager.renderer.domElement,
   });
 
-  const mainMenuOverlay = new MainMenuOverlay(app, manager);
+  const mainMenuOverlay = new MainMenuOverlay(app, manager, {
+    onToggleMute: toggleMute,
+    initialMuted: soundEngine.isMuted(),
+  });
   const draftOverlay = new DraftOverlay(app, manager);
   const worldOverlays = new WorldOverlays(app, manager, sceneManager.camera);
   let tackleZonesVisible = false;
@@ -166,7 +203,44 @@ function bootstrap(): () => void {
     onToggleGrid: () => arenaView.toggleGrid(),
     onResetCamera: () => sceneManager.resetCamera(),
     onToggleTackleZones: toggleTackleZones,
+    onToggleMute: toggleMute,
+    onToggleAutoCamera: toggleAutoCamera,
+    initialMuted: soundEngine.isMuted(),
+    initialAutoCameraEnabled: autoCameraEnabled,
   });
+
+  const unsubSoundSettings = soundEngine.onChange((settings) => {
+    mainMenuOverlay.setMuted(settings.muted);
+    matchHud.setMuted(settings.muted);
+  });
+
+  const handleUiClickAudio = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('[data-hud-util="mute"], [data-menu-action="toggle-mute"]')) {
+      return;
+    }
+    if (target.closest('[data-cancel-mode]')) {
+      soundEngine.playUiCancel();
+      return;
+    }
+    if (target.closest('[data-cmd-mode]')) {
+      soundEngine.playUiArm();
+      return;
+    }
+    if (target.closest('[data-codex-tab], [data-role-filter], [data-tectonic]')) {
+      soundEngine.playUiTab();
+      return;
+    }
+    if (target.closest('.hud-btn--primary, .menu-btn--primary, [data-deploy-action="start"], [data-modal-action]')) {
+      soundEngine.playUiConfirm();
+      return;
+    }
+    if (target.closest('button, .quick-roster__pill, .bench-unit')) {
+      soundEngine.playUiClick();
+    }
+  };
+  app.addEventListener('click', handleUiClickAudio);
 
   // Diorama 3D vivo per la schermata MAIN_MENU (atleti in posa + particelle fluttuanti)
   const menuDioramaGroup = new THREE.Group();
@@ -762,6 +836,7 @@ function bootstrap(): () => void {
 
     if (ev.type === 'ARCANE_NODE_TRIGGERED') {
       const world = gridToWorld(ev.coord, ev.elev, 0);
+      soundEngine.playArcaneNode();
       vfxManager.playZoneTrigger(world, 0x38f9d7);
       const parts: string[] = [];
       if (ev.hpRestored > 0) parts.push(`+${ev.hpRestored} HP`);
@@ -784,20 +859,33 @@ function bootstrap(): () => void {
       const trajPositions: THREE.Vector3[] = [startWorld];
       const trajElevations: number[] = [ev.fromElev];
 
+      if (ev.isSprint) {
+        soundEngine.playSprint();
+      } else {
+        soundEngine.playStep();
+      }
       for (const step of ev.steps) {
         const pos = gridToWorld(step.coord, step.elevation, 0);
         trajPositions.push(pos);
         trajElevations.push(step.elevation);
 
         if (step.moveKind === 'WARP_CONDUIT') {
+          soundEngine.playWarpConduit();
           vfxManager.playWarp(pos, 0xb84dff);
         } else if (step.moveKind === 'JUMP_PAD') {
+          soundEngine.playJumpPad();
           vfxManager.playZoneTrigger(pos, 0x00ffa3);
         } else if (step.specialZoneTriggered === 'PLASMA_HAZARD') {
+          soundEngine.playPlasmaHazard();
           vfxManager.playElectricCloud(pos, 0xff4d00);
         } else if (step.specialZoneTriggered === 'ROLLER_BOOST') {
           vfxManager.playZoneTrigger(pos, 0x00f0ff);
         }
+      }
+
+      if (autoCameraEnabled && manager.getState().phase === 'AI_TURN' && ev.team === 'AI') {
+        const destWorld = trajPositions[trajPositions.length - 1] ?? startWorld;
+        sceneManager.focusWorldPoint(destWorld, { duration: 0.55 });
       }
 
       void vfxManager.playMoveTrajectory({
@@ -812,15 +900,18 @@ function bootstrap(): () => void {
       }
       if ((ev.succeededDodgeCount ?? 0) > 0 && !ev.failedDodge) {
         const destWorld = trajPositions[trajPositions.length - 1] ?? startWorld;
+        soundEngine.playDodge();
         vfxManager.spawnFloatingText(destWorld, 'SCHIVATA!', { variant: 'dodge', offsetY: 1.72 });
       }
       if (ev.failedDodge && ev.failedDodgeCoord) {
         const failWorld = gridToWorld(ev.failedDodgeCoord, ev.failedDodgeElev ?? ev.fromElev, 0);
+        soundEngine.playKnockdown();
         vfxManager.playElectricCloud(failWorld, 0xff1744);
         vfxManager.spawnFloatingText(failWorld, 'KNOCKDOWN!', { variant: 'knockdown', offsetY: 1.78 });
       }
       if ((ev.plasmaDamage ?? 0) > 0) {
         const lastWorld = trajPositions[trajPositions.length - 1] ?? startWorld;
+        soundEngine.playPlasmaHazard();
         vfxManager.spawnFloatingText(lastWorld, `-${ev.plasmaDamage} PLASMA`, {
           variant: 'plasma',
           offsetY: 1.5,
@@ -828,6 +919,7 @@ function bootstrap(): () => void {
       }
       if (ev.triggeredKO) {
         const lastWorld = trajPositions[trajPositions.length - 1] ?? startWorld;
+        soundEngine.playKO();
         vfxManager.spawnFloatingText(lastWorld, 'KO!', { variant: 'ko', offsetY: 2.02, scale: 1.2 });
       }
 
@@ -838,6 +930,7 @@ function bootstrap(): () => void {
     if (ev.type === 'UNIT_LEAPED') {
       const visual = unitVisuals.get(ev.unitId);
       if (!visual) return;
+      soundEngine.playJumpPad();
       const fromWorld = gridToWorld(ev.from, ev.fromElev, 0);
       const toWorld = gridToWorld(ev.to, ev.toElev, 0);
       visual.playLeapTo(fromWorld, toWorld, 0.9, 0.3, beginUnitAnim(ev.unitId));
@@ -848,6 +941,21 @@ function bootstrap(): () => void {
       const accent = getClassDefinition(ev.classId).accentColorHex;
       const fromWorld = gridToWorld(ev.from, ev.fromElev, 0);
       const toWorld = gridToWorld(ev.to, ev.toElev, 0);
+      soundEngine.playAbility(ev.abilityId);
+      if (autoCameraEnabled) {
+        const isSignature = SIGNATURE_CAM_ABILITIES.has(ev.abilityId);
+        const isAiAction = manager.getState().phase === 'AI_TURN' && ev.team === 'AI';
+        if (isSignature) {
+          const focusPoint = new THREE.Vector3().addVectors(fromWorld, toWorld).multiplyScalar(0.5);
+          sceneManager.focusWorldPoint(focusPoint, {
+            distance: 13.5,
+            polarDeg: 44,
+            duration: 0.6,
+          });
+        } else if (isAiAction) {
+          sceneManager.focusWorldPoint(toWorld, { duration: 0.5 });
+        }
+      }
       const landingPos = ev.landingCoord
         ? gridToWorld(ev.landingCoord, ev.landingElev ?? ev.fromElev, 0)
         : undefined;
@@ -905,6 +1013,11 @@ function bootstrap(): () => void {
     if (ev.type === 'FLAG_PICKED_UP') {
       const world = gridToWorld(ev.coord, ev.elev, 0);
       const color = ev.team === 'PLAYER' ? 0x00f0ff : 0xff1744;
+      if (ev.returnedToBase || ev.isIntercept) {
+        soundEngine.playFlagIntercept();
+      } else {
+        soundEngine.playFlagPickup();
+      }
       vfxManager.playFlagPickup(world, color);
       vfxManager.spawnFloatingText(world, ev.returnedToBase ? 'INTERCETTO!' : 'BANDIERA!', {
         variant: ev.returnedToBase ? 'intercept' : 'flag',
@@ -916,15 +1029,19 @@ function bootstrap(): () => void {
     if (ev.type === 'FLAG_PASSED') {
       const fromWorld = gridToWorld(ev.from, ev.fromElev, 0);
       const toWorld = gridToWorld(ev.to, ev.toElev, 0);
+      soundEngine.playFlagPass();
       const showOutcomeText = () => {
         if (ev.isIntercept) {
+          soundEngine.playFlagIntercept();
           vfxManager.spawnFloatingText(toWorld, 'INTERCETTO!', { variant: 'intercept', offsetY: 1.78 });
         } else if (ev.caught) {
+          soundEngine.playFlagPickup();
           vfxManager.spawnFloatingText(toWorld, ev.isMagCannon ? 'MAG-CANNON!' : 'PRESO!', {
             variant: 'flag',
             offsetY: 1.72,
           });
         } else {
+          soundEngine.playFlagBounce();
           const dropWorld = ev.scatteredTo
             ? gridToWorld(ev.scatteredTo, ev.scatteredToElev ?? ev.toElev, 0)
             : toWorld;
@@ -956,6 +1073,21 @@ function bootstrap(): () => void {
       const tile = getTile(manager.getState().board, base);
       const world = gridToWorld(base, tile?.elevation ?? 0, 0);
       const color = ev.team === 'PLAYER' ? 0x00f0ff : 0xff1744;
+      soundEngine.playRoundScored(ev.team);
+      if (ev.matchOver) {
+        const tid = window.setTimeout(() => {
+          pendingTimers.delete(tid);
+          soundEngine.playMatchOver(ev.team === 'PLAYER');
+        }, 520);
+        pendingTimers.add(tid);
+      }
+      if (autoCameraEnabled) {
+        sceneManager.focusWorldPoint(world, {
+          distance: 11.8,
+          polarDeg: 40,
+          duration: 0.85,
+        });
+      }
       void vfxManager.playScoreWave(world, color);
       vfxManager.spawnFloatingText(world, 'PUNTO!', {
         variant: 'flag',
@@ -974,6 +1106,7 @@ function bootstrap(): () => void {
       const isHeavy = Boolean(ev.knockedDown || ev.triggeredKO || (ev.fallDistance ?? 0) >= 2 || (ev.damageDealt ?? 0) >= 4);
 
       const triggerFeedback = () => {
+        soundEngine.playBlockImpact({ isHeavy, fallDistance: ev.fallDistance });
         if ((ev.damageDealt ?? 0) > 0) {
           vfxManager.spawnFloatingText(targetWorld, `-${ev.damageDealt}`, {
             variant: isHeavy ? 'crit' : 'damage',
@@ -987,12 +1120,14 @@ function bootstrap(): () => void {
           });
         }
         if (ev.knockedDown) {
+          soundEngine.playKnockdown();
           vfxManager.spawnFloatingText(targetWorld, 'KNOCKDOWN!', {
             variant: 'knockdown',
             offsetY: 1.96,
           });
         }
         if (ev.triggeredKO) {
+          soundEngine.playKO();
           vfxManager.spawnFloatingText(targetWorld, 'KO!', {
             variant: 'ko',
             offsetY: 2.2,
@@ -1001,6 +1136,7 @@ function bootstrap(): () => void {
         }
         if ((ev.plasmaDamage ?? 0) > 0 && ev.pushedTo) {
           const pWorld = gridToWorld(ev.pushedTo, ev.pushedToElev ?? ev.targetElev, 0);
+          soundEngine.playPlasmaHazard();
           vfxManager.playElectricCloud(pWorld, 0xff4d00);
           vfxManager.spawnFloatingText(pWorld, `PLASMA!`, {
             variant: 'plasma',
@@ -1008,6 +1144,7 @@ function bootstrap(): () => void {
           });
         }
         if ((ev.reflectedDamage ?? 0) > 0 && fromWorld) {
+          soundEngine.playReactivePlating();
           vfxManager.spawnFloatingText(fromWorld, `-${ev.reflectedDamage} RIFL`, {
             variant: 'plasma',
             offsetY: 1.72,
@@ -1198,6 +1335,7 @@ function bootstrap(): () => void {
   const unsubRightClick = raycaster.onRightClick(() => {
     const state = manager.getState();
     if (state.phase === 'PLAYER_TURN' && manager.getCommandMode() !== 'DEFAULT') {
+      soundEngine.playUiCancel();
       manager.cancelCommandMode();
     }
   });
@@ -1218,6 +1356,11 @@ function bootstrap(): () => void {
       return;
     }
 
+    if (event.key === 'm' || event.key === 'M') {
+      toggleMute();
+      return;
+    }
+
     const state = manager.getState();
     if (state.phase !== 'PLAYER_TURN') return;
 
@@ -1229,6 +1372,7 @@ function bootstrap(): () => void {
     if (event.key === 'Escape') {
       if (manager.getCommandMode() !== 'DEFAULT') {
         event.preventDefault();
+        soundEngine.playUiCancel();
         manager.cancelCommandMode();
       }
       return;
@@ -1322,6 +1466,8 @@ function bootstrap(): () => void {
     unitAnimCounts.clear();
     animatingUnitIds.clear();
     window.removeEventListener('keydown', handleHotkeys);
+    app.removeEventListener('click', handleUiClickAudio);
+    unsubSoundSettings();
     manager.setWaitBeforeAutoEnd(null);
     aiRunSeq += 1;
     aiController.cancel();
@@ -1353,6 +1499,7 @@ function bootstrap(): () => void {
     raycaster.dispose();
     arenaView.dispose();
     sceneManager.dispose();
+    soundEngine.dispose();
     disposeProceduralTextures();
   };
 }

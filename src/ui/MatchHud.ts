@@ -91,8 +91,12 @@ export class MatchHud {
   private readonly onToggleGrid: () => void;
   private readonly onResetCamera: () => void;
   private readonly onToggleTackleZones: () => void;
+  private readonly onToggleMute: () => void;
+  private readonly onToggleAutoCamera: () => void;
   private gridVisible = true;
   private tackleZonesVisible = false;
+  private muted = false;
+  private autoCameraEnabled = true;
   private hoveredCoord: GridCoord | null = null;
   private hoveredPathSteps: PathStep[] | null = null;
   private readonly portraitHost: HTMLElement;
@@ -115,12 +119,20 @@ export class MatchHud {
       onToggleGrid: () => void;
       onResetCamera: () => void;
       onToggleTackleZones: () => void;
+      onToggleMute: () => void;
+      onToggleAutoCamera: () => void;
+      initialMuted?: boolean;
+      initialAutoCameraEnabled?: boolean;
     },
   ) {
     this.manager = manager;
     this.onToggleGrid = callbacks.onToggleGrid;
     this.onResetCamera = callbacks.onResetCamera;
     this.onToggleTackleZones = callbacks.onToggleTackleZones;
+    this.onToggleMute = callbacks.onToggleMute;
+    this.onToggleAutoCamera = callbacks.onToggleAutoCamera;
+    this.muted = callbacks.initialMuted ?? false;
+    this.autoCameraEnabled = callbacks.initialAutoCameraEnabled ?? true;
 
     this.root = document.createElement('div');
     this.root.className = 'match-hud-layer';
@@ -149,6 +161,27 @@ export class MatchHud {
     if (btn) {
       btn.classList.toggle('hud-btn--tz-active', visible);
     }
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    const btn = this.root.querySelector<HTMLElement>('[data-hud-util="mute"]');
+    if (!btn) return;
+    btn.classList.toggle('hud-btn--muted', muted);
+    btn.classList.toggle('hud-btn--active', !muted);
+    btn.title = muted ? 'Riattiva Audio (M)' : 'Silenzia Audio (M)';
+    btn.setAttribute('aria-pressed', String(!muted));
+    btn.innerHTML = `${getActionIconSvg(muted ? 'AUDIO_OFF' : 'AUDIO_ON', 13)} <span>${muted ? 'Muto (M)' : 'Audio (M)'}</span>`;
+  }
+
+  public setAutoCameraEnabled(enabled: boolean): void {
+    this.autoCameraEnabled = enabled;
+    const btn = this.root.querySelector<HTMLElement>('[data-hud-util="auto-cam"]');
+    if (!btn) return;
+    btn.classList.toggle('hud-btn--active-cam', enabled);
+    btn.title = enabled ? 'Disattiva Regia Camera Automatica' : 'Attiva Regia Camera Automatica';
+    btn.setAttribute('aria-pressed', String(enabled));
+    btn.innerHTML = `${getActionIconSvg('AUTO_CAM', 13)} <span>${enabled ? 'Regia On' : 'Regia Off'}</span>`;
   }
 
   public setHoveredCoord(coord: GridCoord | null): void {
@@ -783,6 +816,8 @@ export class MatchHud {
         <div class="hud-controls-grid">
           <button type="button" class="hud-btn hud-btn--icon ${this.gridVisible ? 'hud-btn--active' : ''}" data-hud-util="grid">${getActionIconSvg('GRID', 12)} <span>Griglia (G)</span></button>
           <button type="button" class="hud-btn hud-btn--icon" data-hud-util="camera">${getActionIconSvg('CAMERA', 12)} <span>Vista (C)</span></button>
+          <button type="button" class="hud-btn hud-btn--icon ${this.muted ? 'hud-btn--muted' : 'hud-btn--active'}" data-hud-util="mute" title="${this.muted ? 'Riattiva Audio (M)' : 'Silenzia Audio (M)'}" aria-pressed="${!this.muted}">${getActionIconSvg(this.muted ? 'AUDIO_OFF' : 'AUDIO_ON', 13)} <span>${this.muted ? 'Muto (M)' : 'Audio (M)'}</span></button>
+          <button type="button" class="hud-btn hud-btn--icon ${this.autoCameraEnabled ? 'hud-btn--active-cam' : ''}" data-hud-util="auto-cam" title="${this.autoCameraEnabled ? 'Disattiva Regia Camera Automatica' : 'Attiva Regia Camera Automatica'}" aria-pressed="${this.autoCameraEnabled}">${getActionIconSvg('AUTO_CAM', 13)} <span>${this.autoCameraEnabled ? 'Regia On' : 'Regia Off'}</span></button>
           <button type="button" class="hud-btn hud-btn--icon hud-controls-span hud-btn--tz ${this.tackleZonesVisible ? 'hud-btn--tz-active' : ''}" data-hud-util="tackle-zones" title="Evidenzia le zone di placcaggio nemiche in Muovi/Scatto">${getActionIconSvg('DODGE_DIE', 12)} <span>Tackle Zones (T)</span></button>
           <button type="button" class="hud-btn hud-btn--primary hud-controls-span" data-turn-action="end-turn" ${isPlayerTurn ? '' : 'disabled'}>Termina Turno (Spazio)</button>
           <button type="button" class="hud-btn hud-btn--icon" data-hud-util="menu">${getActionIconSvg('HOME', 12)} <span>Menu</span></button>
@@ -1059,6 +1094,14 @@ export class MatchHud {
     }
     if (util === 'tackle-zones') {
       this.onToggleTackleZones();
+      return;
+    }
+    if (util === 'mute') {
+      this.onToggleMute();
+      return;
+    }
+    if (util === 'auto-cam') {
+      this.onToggleAutoCamera();
       return;
     }
     if (util === 'camera') {

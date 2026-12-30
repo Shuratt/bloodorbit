@@ -43,7 +43,10 @@ export type CoreActionIconId =
   | 'JUMP'
   | 'PLASMA'
   | 'KO'
-  | 'KD';
+  | 'KD'
+  | 'AUDIO_ON'
+  | 'AUDIO_OFF'
+  | 'AUTO_CAM';
 
 function svgWrap(size: number, body: string, className = '', viewBox = '0 0 24 24'): string {
   const cls = className ? ` class="${className}"` : '';
@@ -654,6 +657,39 @@ export function getActionIconSvg(
         `
           <path d="M12 4L14.5 10.5L21 12L14.5 13.5L12 20L9.5 13.5L3 12L9.5 10.5L12 4Z" fill="currentColor" fill-opacity="0.28"/>
           <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>
+        `,
+        className,
+      );
+
+    case 'AUDIO_ON':
+      return svgWrap(
+        size,
+        `
+          <polygon points="4 9 8.5 9 13.5 5 13.5 19 8.5 15 4 15 4 9" fill="currentColor" fill-opacity="0.2"/>
+          <path d="M16.8 8.8A4.8 4.8 0 0 1 16.8 15.2" stroke-width="1.75"/>
+          <path d="M19.5 6A8.5 8.5 0 0 1 19.5 18" stroke-opacity="0.7" stroke-width="1.5"/>
+        `,
+        className,
+      );
+
+    case 'AUDIO_OFF':
+      return svgWrap(
+        size,
+        `
+          <polygon points="4 9 8.5 9 13.5 5 13.5 19 8.5 15 4 15 4 9" fill="currentColor" fill-opacity="0.16"/>
+          <path d="M16.5 9.5L21.5 14.5M21.5 9.5L16.5 14.5" stroke-width="1.9"/>
+        `,
+        className,
+      );
+
+    case 'AUTO_CAM':
+      return svgWrap(
+        size,
+        `
+          <rect x="3" y="7" width="12.5" height="10" rx="1.6" fill="currentColor" fill-opacity="0.18"/>
+          <polygon points="15.5 10.2 21 7.2 21 16.8 15.5 13.8 15.5 10.2" fill="currentColor" fill-opacity="0.25"/>
+          <circle cx="9.2" cy="12" r="2" stroke-width="1.5"/>
+          <path d="M6.2 4.2A7.5 7.5 0 0 1 13.5 4.2" stroke-opacity="0.75" stroke-width="1.35"/>
         `,
         className,
       );

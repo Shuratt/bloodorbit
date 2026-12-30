@@ -25,7 +25,7 @@
 ## 3. Flusso di Partita (Game Loop)
 0. **Menu Principale (`MAIN_MENU`)**:
    - Stato iniziale all'avvio dell'applicazione: arena 3D viva con atleti in posa, bandiere energetiche attive, particelle fluttuanti e telecamera cinematografica in orbita automatica (`SceneManager.setMenuOrbitMode`).
-   - Overlay cyber-glass con **Gioca Partita**, **Codex Atleti & Regole** (verticalità, 5 Zone Speciali, galleria dei 10 atleti) e **Controlli** (`WASD`, mouse, `1-6`, `G`, `C`, `ESC`, `Spazio`).
+   - Overlay cyber-glass con **Gioca Partita**, **Codex Atleti & Regole** (verticalità, 5 Zone Speciali, galleria dei 10 atleti), **Controlli** (`WASD`, mouse, `1-6`, `G`, `T`, `C`, `M`, `ESC`, `Spazio`) e pulsante **Audio On/Off** (`M`).
 1. **Fase A — Draft (`DRAFT`)**:
    - Budget iniziale: **1000 Crediti** per squadra.
    - Roster consentito: da **4 a 6 atleti** scelti da un pool condiviso di 10 atleti unici su 6 classi con layout **Master-Detail** (lista compatta + filtri ruolo, Ispettore 3D live con `AthleteTurntablePreview`, Dock Squadra a 6 slot e barre sinergia).
@@ -107,15 +107,17 @@ Le 6 classi definiscono ruolo tattico e silhouette 3D, mentre **ciascuno dei 10 
 
 ---
 
-## 6. Controlli Tattici & Camera
+## 6. Controlli Tattici, Camera & Audio Procedurale
 - **Camera 3D (`OrbitControls`)**: rotazione orbitale (tasto sinistro drag), zoom (rotella), panning fluido continuo sul piano `XZ` con `W/A/S/D` relativo all'orientamento camera (clamping morbido attorno all'arena, disattivato fuori dalla vista 3D o su elementi input) e `C` per ripristinare sia `camera.position` sia `controls.target` al centro dell'arena.
-- **Gestione Comandi Azioni**: barra inferiore stile Duelyst (`1` Muovi, `2` Placca, `3` Passa, `4` Abilità Attiva, `5` Rialzati/Fine Attiv., `6`/`+` Scatto, `Spazio` Fine Turno, `G` Griglia). Ogni modalità selezionata ma non confermata è annullabile tramite riclick sul pulsante (toggle), tasto `ESC`, tasto destro sul canvas 3D (senza menu contestuale) o cambio diretto di azione/unità, riportando l'atleta allo stato neutro `DEFAULT` senza consumare Movimento né Azione.
+- **Regia Dinamica Opzionale (`autoCameraEnabled`)**: attivabile/disattivabile dalla griglia controlli dell'HUD e persistita in `localStorage`. Inquadra dolcemente tramite `SceneManager.focusWorldPoint()` l'unità attiva in `AI_TURN`, le azioni firma ad alto impatto (`sky_dive_tackle`, `hydraulic_slam`, `mag_cannon_pass`, `phase_swap`, `seismic_stomp`) e la celebrazione sul piedistallo al `ROUND_SCORED`/`MATCH_OVER`. Qualsiasi input utente (drag, rotella, `WASD`) interrompe immediatamente la transizione.
+- **Audio Procedurale Web Audio API (`SoundEngine`)**: 100% sintetico (zero file esterni `.mp3`/`.wav`/`.ogg`), sbloccato al primo gesto utente (`pointerdown`/`keydown`), con throttle anti-clipping, limitazione polifonia e stato `muted`/`volume` persistito in `localStorage`. Include feedback UI, movimento/zone speciali, combattimento, bandiere/match e **10 micro-firme audio uniche** mappate agli ID delle 10 abilità. Pulsante Mute disponibile in `MainMenuOverlay` e in `MatchHud` (scorciatoia globale `M`).
+- **Gestione Comandi Azioni**: barra inferiore stile Duelyst (`1` Muovi, `2` Placca, `3` Passa, `4` Abilità Attiva, `5` Rialzati/Fine Attiv., `6`/`+` Scatto, `Spazio` Fine Turno, `G` Griglia, `T` Tackle Zones, `M` Audio). Ogni modalità selezionata ma non confermata è annullabile tramite riclick sul pulsante (toggle), tasto `ESC`, tasto destro sul canvas 3D (senza menu contestuale) o cambio diretto di azione/unità, riportando l'atleta allo stato neutro `DEFAULT` senza consumare Movimento né Azione.
 
 ---
 
 ## 7. Architettura Modulare del Codice (`src/`)
 - `src/types/game.ts`: contratti TypeScript canonici condivisi tra simulazione, IA, UI e renderer.
-- `src/core/`: motore 3D (`SceneManager`, `RaycasterManager`, `VfxManager`, gestione camera, luci, loop).
+- `src/core/`: motore 3D (`SceneManager`, `RaycasterManager`, `SoundEngine`, gestione camera, luci, loop).
 - `src/board/`: generazione arena 16×10, mesh elevazioni/pilastri, zone speciali, pathfinding 3D (`Feather-Step`, `MirageDecoy`).
 - `src/rules/`: catalogo classi/atleti, calcolo Tackle Zones / Dodge %, risoluzione delle 10 abilità attive/passive e combattimento.
 - `src/state/`: state machine del match (`MAIN_MENU` -> Draft -> Deployment -> IGOUGO -> Round Reset -> Match Over).

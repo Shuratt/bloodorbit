@@ -25,11 +25,19 @@ type ActiveModal = 'NONE' | 'CODEX' | 'CONTROLS';
 export class MainMenuOverlay {
   private readonly root: HTMLElement;
   private readonly manager: MatchManager;
+  private readonly onToggleMute: (() => void) | null;
+  private muted = false;
   private activeModal: ActiveModal = 'NONE';
   private activeCodexTab: CodexTabId = 'RULES';
 
-  constructor(container: HTMLElement, manager: MatchManager) {
+  constructor(
+    container: HTMLElement,
+    manager: MatchManager,
+    options?: { onToggleMute?: () => void; initialMuted?: boolean },
+  ) {
     this.manager = manager;
+    this.onToggleMute = options?.onToggleMute ?? null;
+    this.muted = options?.initialMuted ?? false;
     this.root = document.createElement('div');
     this.root.className = 'main-menu-overlay';
     container.appendChild(this.root);
@@ -37,6 +45,16 @@ export class MainMenuOverlay {
     this.root.addEventListener('click', this.handleClick);
     window.addEventListener('keydown', this.handleKeyDown);
     this.render();
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    const btn = this.root.querySelector<HTMLElement>('[data-menu-action="toggle-mute"]');
+    if (!btn) return;
+    btn.classList.toggle('is-muted', muted);
+    btn.setAttribute('aria-pressed', String(muted));
+    btn.title = muted ? 'Riattiva Audio (M)' : 'Silenzia Audio (M)';
+    btn.innerHTML = `${getActionIconSvg(muted ? 'AUDIO_OFF' : 'AUDIO_ON', 15)}<span>${muted ? 'MUTO' : 'AUDIO'}</span><kbd>M</kbd>`;
   }
 
   public render(): void {
@@ -68,6 +86,12 @@ export class MainMenuOverlay {
           <span>ORBITAL SECTOR 09 · BEST-OF-3</span>
         </div>
       </div>
+
+      ${
+        this.onToggleMute
+          ? `<button type="button" class="menu-mute-btn ${this.muted ? 'is-muted' : ''}" data-menu-action="toggle-mute" aria-pressed="${this.muted}" title="${this.muted ? 'Riattiva Audio (M)' : 'Silenzia Audio (M)'}">${getActionIconSvg(this.muted ? 'AUDIO_OFF' : 'AUDIO_ON', 15)}<span>${this.muted ? 'MUTO' : 'AUDIO'}</span><kbd>M</kbd></button>`
+          : ''
+      }
 
       <div class="menu-stage">
         <div class="menu-hero">
@@ -351,6 +375,7 @@ export class MainMenuOverlay {
                 <div class="ctrl-row"><kbd>6 / +</kbd><span>Scatto (+2 MOV usando Azione)</span></div>
                 <div class="ctrl-row"><kbd>G</kbd><span>Mostra / nascondi griglia tattica</span></div>
                 <div class="ctrl-row"><kbd>T</kbd><span>Mostra / nascondi Tackle Zones (in Muovi/Scatto)</span></div>
+                <div class="ctrl-row"><kbd>M</kbd><span>Attiva / silenzia audio procedurale</span></div>
                 <div class="ctrl-row"><kbd>ESC</kbd><span>Annulla azione / chiudi finestra</span></div>
                 <div class="ctrl-row"><kbd>Spazio</kbd><span>Termina Turno attivo</span></div>
               </div>
@@ -400,6 +425,10 @@ export class MainMenuOverlay {
     if (action === 'controls') {
       this.activeModal = 'CONTROLS';
       this.render();
+      return;
+    }
+    if (action === 'toggle-mute') {
+      this.onToggleMute?.();
       return;
     }
 

@@ -467,6 +467,50 @@ code {
   animation: pulseDot 1.9s ease-in-out infinite;
 }
 
+.menu-mute-btn {
+  position: absolute;
+  top: 32px;
+  left: 38px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: rgba(190, 228, 255, 0.85);
+  background: rgba(8, 16, 34, 0.62);
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  backdrop-filter: blur(8px);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+  cursor: pointer;
+  transition: border-color 160ms ease, color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.menu-mute-btn kbd {
+  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: rgba(130, 190, 255, 0.85);
+  border: 1px solid rgba(130, 190, 255, 0.28);
+  background: rgba(4, 10, 22, 0.72);
+}
+
+.menu-mute-btn:hover {
+  border-color: rgba(0, 240, 255, 0.75);
+  color: #ffffff;
+  background: rgba(12, 32, 60, 0.82);
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.22);
+}
+
+.menu-mute-btn.is-muted {
+  color: rgba(255, 148, 168, 0.9);
+  border-color: rgba(255, 72, 108, 0.48);
+  background: rgba(54, 10, 22, 0.62);
+}
+
 .menu-stage {
   position: relative;
   z-index: 2;
@@ -3443,6 +3487,19 @@ code {
   color: #ff9eb5 !important;
   background: rgba(78, 12, 32, 0.72) !important;
   box-shadow: 0 0 12px rgba(255, 59, 107, 0.28), inset 0 0 10px rgba(255, 59, 107, 0.22);
+}
+
+.hud-btn--muted {
+  border-color: rgba(255, 72, 108, 0.62) !important;
+  color: #ff9eb5 !important;
+  background: rgba(58, 10, 24, 0.68) !important;
+}
+
+.hud-btn--active-cam {
+  border-color: rgba(0, 255, 163, 0.72) !important;
+  color: #b4ffe3 !important;
+  background: rgba(8, 50, 40, 0.68) !important;
+  box-shadow: 0 0 12px rgba(0, 255, 163, 0.2), inset 0 0 10px rgba(0, 255, 163, 0.14);
 }
 
 .hud-cd-toast {

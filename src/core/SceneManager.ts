@@ -24,6 +24,12 @@ export interface SceneManagerOptions {
   keyboardPanSpeed?: number;
 }
 
+export interface CameraFocusOptions {
+  distance?: number;
+  duration?: number;
+  polarDeg?: number;
+}
+
 export type FrameUpdateCallback = (deltaSeconds: number, elapsedSeconds: number) => void;
 
 interface CameraTransition {
@@ -245,6 +251,7 @@ export class SceneManager {
 
   private bindEvents(): void {
     this.controls.addEventListener('start', this.handleControlsStart);
+    this.renderer.domElement.addEventListener('wheel', this.handleWheel, { passive: true });
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
     window.addEventListener('keydown', this.handleKeyDown);
@@ -295,7 +302,11 @@ export class SceneManager {
   }
 
   private readonly handleControlsStart = (): void => {
-    // Interrompe l'eventuale animazione di reset se l'utente riprende il controllo
+    // Interrompe l'eventuale animazione di reset/regia se l'utente riprende il controllo
+    this.transition = null;
+  };
+
+  private readonly handleWheel = (): void => {
     this.transition = null;
   };
 
@@ -380,6 +391,64 @@ export class SceneManager {
       endTarget: this.defaultTarget.clone(),
       elapsed: 0,
       duration: Math.max(duration, 0.01),
+    };
+  }
+
+  /**
+   * Porta dolcemente la camera a inquadrare un punto mondo preservando clamping morbido
+   * e azimut corrente. Viene interrotta istantaneamente da drag, rotella o WASD.
+   */
+  public focusWorldPoint(target: THREE.Vector3, options: CameraFocusOptions = {}): void {
+    if (this.disposed || this.menuOrbitEnabled) return;
+
+    const clampedTarget = new THREE.Vector3(
+      THREE.MathUtils.clamp(target.x, this.panBounds.minX, this.panBounds.maxX),
+      this.defaultTarget.y,
+      THREE.MathUtils.clamp(target.z, this.panBounds.minZ, this.panBounds.maxZ),
+    );
+
+    const currentOffset = new THREE.Vector3().subVectors(
+      this.camera.position,
+      this.controls.target,
+    );
+    const currentDist = Math.max(currentOffset.length(), 0.001);
+    const currentAzimuth = Math.atan2(currentOffset.x, currentOffset.z);
+    const currentPolar = Math.acos(THREE.MathUtils.clamp(currentOffset.y / currentDist, -1, 1));
+
+    const targetDist = THREE.MathUtils.clamp(
+      options.distance ?? currentDist,
+      this.controls.minDistance,
+      this.controls.maxDistance,
+    );
+    const rawPolar =
+      options.polarDeg !== undefined
+        ? THREE.MathUtils.degToRad(options.polarDeg)
+        : currentPolar;
+    const targetPolar = THREE.MathUtils.clamp(
+      rawPolar,
+      this.controls.minPolarAngle,
+      this.controls.maxPolarAngle,
+    );
+
+    const sinPolar = Math.sin(targetPolar);
+    const endPos = new THREE.Vector3(
+      clampedTarget.x + Math.sin(currentAzimuth) * sinPolar * targetDist,
+      clampedTarget.y + Math.cos(targetPolar) * targetDist,
+      clampedTarget.z + Math.cos(currentAzimuth) * sinPolar * targetDist,
+    );
+
+    const prevDamping = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = prevDamping;
+
+    this.transition = {
+      startPos: this.camera.position.clone(),
+      endPos,
+      startTarget: this.controls.target.clone(),
+      endTarget: clampedTarget,
+      elapsed: 0,
+      duration: Math.max(options.duration ?? 0.55, 0.08),
     };
   }
 
@@ -607,6 +676,7 @@ export class SceneManager {
     this.stop();
 
     this.controls.removeEventListener('start', this.handleControlsStart);
+    this.renderer.domElement.removeEventListener('wheel', this.handleWheel);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     window.removeEventListener('keydown', this.handleKeyDown);
