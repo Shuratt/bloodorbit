@@ -20,7 +20,9 @@ import {
   createFlagMesh,
   createMirageDecoyMesh,
   createUnitMesh,
+  disposeProceduralTextures,
   getClassDefinition,
+  getProceduralTextures,
 } from './entities';
 import {
   buildOccupiedCoordsSet,
@@ -134,8 +136,8 @@ function bootstrap(): () => void {
     { athleteId: 'enforcer_krag_piston', classId: 'CYBER_ORC_ENFORCER', team: 'PLAYER', coord: { x: 6, z: 5 }, facing: [1, 0] },
     { athleteId: 'blitzer_freya_apex', classId: 'VALKYRIE_JET_BLITZER', team: 'PLAYER', coord: { x: 4, z: 7 }, facing: [1, -0.3] },
     { athleteId: 'warden_bram_anvil', classId: 'CHROME_DWARF_WARDEN', team: 'AI', coord: { x: 10, z: 4 }, facing: [-1, 0.2] },
-    { athleteId: 'enforcer_vexx_bulldozer', classId: 'CYBER_ORC_ENFORCER', team: 'AI', coord: { x: 9, z: 6 }, facing: [-1, 0] },
-    { athleteId: 'qb_mox_trickster', classId: 'SYNTH_GOBLIN_QB', team: 'AI', coord: { x: 11, z: 2 }, facing: [-1, 0.4] },
+    { athleteId: 'enforcer_vexx_gore', classId: 'CYBER_ORC_ENFORCER', team: 'AI', coord: { x: 9, z: 6 }, facing: [-1, 0] },
+    { athleteId: 'qb_mox_sprocket', classId: 'SYNTH_GOBLIN_QB', team: 'AI', coord: { x: 11, z: 2 }, facing: [-1, 0.4] },
   ];
 
   const initialBoard = manager.getState().board;
@@ -178,10 +180,12 @@ function bootstrap(): () => void {
   ambientParticlesGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
   ambientParticlesGeo.setAttribute('color', new THREE.BufferAttribute(particleColors, 3));
   const ambientParticlesMat = new THREE.PointsMaterial({
-    size: 0.14,
+    size: 0.22,
+    map: getProceduralTextures().particleGlow,
+    alphaTest: 0.01,
     vertexColors: true,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.74,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -1062,6 +1066,7 @@ function bootstrap(): () => void {
     raycaster.dispose();
     arenaView.dispose();
     sceneManager.dispose();
+    disposeProceduralTextures();
   };
 }
 

@@ -431,20 +431,22 @@ export class DraftOverlay {
 
     const slot = panel.querySelector<HTMLElement>('#draft-inspector-3d-slot');
     if (slot) {
+      slot.appendChild(this.previewHost);
+      const stageW = Math.max(Math.round(slot.clientWidth || 440), 260);
       if (!this.inspectorPreview) {
         this.inspectorPreview = new AthleteTurntablePreview({
           container: this.previewHost,
           athleteId: athlete.id,
           team: 'PLAYER',
-          width: 260,
+          width: stageW,
           height: 215,
           autoRotateSpeed: 0.65,
           interactive: true,
         });
       } else {
+        this.inspectorPreview.setSize(stageW, 215);
         this.inspectorPreview.setAthlete(athlete.id, 'PLAYER');
       }
-      slot.appendChild(this.previewHost);
     }
   }
 

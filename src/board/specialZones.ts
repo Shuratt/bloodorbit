@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GridCoord, SpecialZoneType, TileData } from '../types/game';
+import { getProceduralTextures } from '../entities/ProceduralTextures';
 import { ARENA_COLORS, BOARD_HEIGHT, BOARD_WIDTH } from './constants';
 import { getTile } from './mapGenerator';
 
@@ -193,24 +194,30 @@ export function createSpecialZoneVisual(type: SpecialZoneType): SpecialZoneVisua
 
 function buildRollerBoostVisual(): SpecialZoneVisual {
   const group = new THREE.Group();
+  const tex = getProceduralTextures();
 
   const frame = new THREE.Mesh(
-    new THREE.BoxGeometry(0.84, 0.03, 0.84),
-    new THREE.MeshStandardMaterial({
+    new THREE.BoxGeometry(0.86, 0.032, 0.86),
+    new THREE.MeshPhysicalMaterial({
       color: 0x0c192d,
-      metalness: 0.75,
-      roughness: 0.25,
+      metalness: 0.82,
+      roughness: 0.54,
+      bumpMap: tex.armorBump,
+      bumpScale: 0.012,
+      roughnessMap: tex.armorRoughness,
+      clearcoat: 0.35,
     }),
   );
-  frame.position.y = 0.015;
+  frame.position.y = 0.016;
   group.add(frame);
 
-  // Binari laterali neon
-  const railGeo = new THREE.BoxGeometry(0.82, 0.04, 0.05);
+  // Binari laterali neon ad alta intensità per bloom selettivo
+  const railGeo = new THREE.BoxGeometry(0.82, 0.04, 0.052);
   const railMat = new THREE.MeshStandardMaterial({
     color: ARENA_COLORS.playerNeon,
     emissive: ARENA_COLORS.playerNeon,
-    emissiveIntensity: 1.4,
+    emissiveMap: tex.arcaneEmissive,
+    emissiveIntensity: 2.15,
   });
   for (const offsetZ of [-0.36, 0.36]) {
     const rail = new THREE.Mesh(railGeo, railMat);
@@ -220,26 +227,26 @@ function buildRollerBoostVisual(): SpecialZoneVisual {
 
   // 3 coppie di chevron direzionali pulsanti lungo la corsia
   const chevrons: THREE.MeshStandardMaterial[] = [];
-  const barGeo = new THREE.BoxGeometry(0.055, 0.02, 0.24);
+  const barGeo = new THREE.BoxGeometry(0.058, 0.022, 0.25);
 
   for (let i = 0; i < 3; i++) {
     const mat = new THREE.MeshStandardMaterial({
       color: ARENA_COLORS.playerNeon,
       emissive: ARENA_COLORS.playerNeon,
-      emissiveIntensity: 1.2,
+      emissiveIntensity: 1.9,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.94,
     });
     chevrons.push(mat);
 
     const xOffset = (i - 1) * 0.24;
     const upper = new THREE.Mesh(barGeo, mat);
-    upper.position.set(xOffset, 0.042, -0.1);
+    upper.position.set(xOffset, 0.043, -0.1);
     upper.rotation.y = Math.PI / 4;
     group.add(upper);
 
     const lower = new THREE.Mesh(barGeo, mat);
-    lower.position.set(xOffset, 0.042, 0.1);
+    lower.position.set(xOffset, 0.043, 0.1);
     lower.rotation.y = -Math.PI / 4;
     group.add(lower);
   }
@@ -249,7 +256,7 @@ function buildRollerBoostVisual(): SpecialZoneVisual {
     update: (elapsed) => {
       chevrons.forEach((mat, idx) => {
         const wave = 0.5 + 0.5 * Math.sin(elapsed * 6.5 - idx * 1.4);
-        mat.emissiveIntensity = 0.55 + wave * 2.1;
+        mat.emissiveIntensity = 1.0 + wave * 2.1;
       });
     },
   };
@@ -257,22 +264,30 @@ function buildRollerBoostVisual(): SpecialZoneVisual {
 
 function buildWarpConduitVisual(): SpecialZoneVisual {
   const group = new THREE.Group();
+  const tex = getProceduralTextures();
 
   const plinth = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.38, 0.43, 0.04, 16),
-    new THREE.MeshStandardMaterial({
+    new THREE.CylinderGeometry(0.39, 0.44, 0.044, 16),
+    new THREE.MeshPhysicalMaterial({
       color: 0x16112b,
-      metalness: 0.7,
-      roughness: 0.28,
+      metalness: 0.8,
+      roughness: 0.52,
+      bumpMap: tex.armorBump,
+      bumpScale: 0.012,
+      roughnessMap: tex.armorRoughness,
+      clearcoat: 0.4,
     }),
   );
-  plinth.position.y = 0.02;
+  plinth.position.y = 0.022;
   group.add(plinth);
 
-  const portalDiscMat = new THREE.MeshBasicMaterial({
+  const portalDiscMat = new THREE.MeshStandardMaterial({
     color: ARENA_COLORS.arcaneViolet,
+    emissive: ARENA_COLORS.arcaneViolet,
+    emissiveMap: tex.arcaneEmissive,
+    emissiveIntensity: 1.95,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.78,
     side: THREE.DoubleSide,
     depthWrite: false,
     polygonOffset: true,
@@ -280,31 +295,33 @@ function buildWarpConduitVisual(): SpecialZoneVisual {
     polygonOffsetUnits: -2,
   });
   const portalDisc = new THREE.Mesh(
-    new THREE.CircleGeometry(0.3, 24).rotateX(-Math.PI / 2),
+    new THREE.CircleGeometry(0.31, 24).rotateX(-Math.PI / 2),
     portalDiscMat,
   );
-  portalDisc.position.y = 0.048;
+  portalDisc.position.y = 0.05;
   group.add(portalDisc);
 
   const outerRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.32, 0.032, 10, 28),
+    new THREE.TorusGeometry(0.325, 0.032, 10, 28),
     new THREE.MeshStandardMaterial({
       color: ARENA_COLORS.arcaneViolet,
       emissive: ARENA_COLORS.arcaneViolet,
-      emissiveIntensity: 1.8,
+      emissiveIntensity: 2.3,
     }),
   );
   outerRing.rotation.x = Math.PI / 2;
-  outerRing.position.y = 0.07;
+  outerRing.position.y = 0.072;
   group.add(outerRing);
 
   const innerCrystal = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.11, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0xe6b3ff,
+    new THREE.OctahedronGeometry(0.115, 0),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xe8baff,
       emissive: ARENA_COLORS.arcaneViolet,
-      emissiveIntensity: 2.2,
-      roughness: 0.15,
+      emissiveMap: tex.arcaneEmissive,
+      emissiveIntensity: 2.75,
+      roughness: 0.1,
+      clearcoat: 1.0,
     }),
   );
   innerCrystal.position.y = 0.24;
@@ -317,32 +334,38 @@ function buildWarpConduitVisual(): SpecialZoneVisual {
       innerCrystal.rotation.x = Math.sin(elapsed * 1.4) * 0.35;
       innerCrystal.position.y = 0.23 + Math.sin(elapsed * 3.0) * 0.045;
       outerRing.rotation.z = elapsed * 0.9;
-      portalDiscMat.opacity = 0.34 + 0.18 * Math.sin(elapsed * 4.2);
+      portalDiscMat.emissiveIntensity = 1.6 + 0.8 * Math.sin(elapsed * 4.2);
     },
   };
 }
 
 function buildJumpPadVisual(): SpecialZoneVisual {
   const group = new THREE.Group();
+  const tex = getProceduralTextures();
 
   const padBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.39, 0.44, 0.05, 8),
-    new THREE.MeshStandardMaterial({
+    new THREE.CylinderGeometry(0.39, 0.44, 0.052, 8),
+    new THREE.MeshPhysicalMaterial({
       color: 0x0e2324,
-      metalness: 0.65,
-      roughness: 0.3,
+      metalness: 0.78,
+      roughness: 0.54,
+      bumpMap: tex.armorBump,
+      bumpScale: 0.012,
+      roughnessMap: tex.armorRoughness,
+      clearcoat: 0.35,
     }),
   );
-  padBase.position.y = 0.025;
+  padBase.position.y = 0.026;
   group.add(padBase);
 
   const coreMat = new THREE.MeshStandardMaterial({
     color: ARENA_COLORS.emeraldNeon,
     emissive: ARENA_COLORS.emeraldNeon,
-    emissiveIntensity: 1.7,
+    emissiveMap: tex.arcaneEmissive,
+    emissiveIntensity: 2.25,
   });
-  const coreDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.025, 8), coreMat);
-  coreDisc.position.y = 0.055;
+  const coreDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.23, 0.026, 8), coreMat);
+  coreDisc.position.y = 0.056;
   group.add(coreDisc);
 
   const hoverRings: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number }[] = [];
@@ -350,11 +373,13 @@ function buildJumpPadVisual(): SpecialZoneVisual {
     const mat = new THREE.MeshBasicMaterial({
       color: ARENA_COLORS.emeraldNeon,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.8,
       side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.22, 0.27, 8).rotateX(-Math.PI / 2),
+      new THREE.RingGeometry(0.22, 0.275, 8).rotateX(-Math.PI / 2),
       mat,
     );
     ring.position.y = 0.1;
@@ -367,9 +392,9 @@ function buildJumpPadVisual(): SpecialZoneVisual {
     update: (elapsed) => {
       for (const item of hoverRings) {
         const progress = (elapsed * 0.9 + item.phase) % 1;
-        item.mesh.position.y = 0.08 + progress * 0.34;
+        item.mesh.position.y = 0.08 + progress * 0.36;
         item.mesh.scale.setScalar(1 - progress * 0.22);
-        item.mat.opacity = (1 - progress) * 0.85;
+        item.mat.opacity = (1 - progress) * 0.88;
       }
     },
   };
@@ -377,22 +402,27 @@ function buildJumpPadVisual(): SpecialZoneVisual {
 
 function buildPlasmaHazardVisual(): SpecialZoneVisual {
   const group = new THREE.Group();
+  const tex = getProceduralTextures();
 
   const plasmaPoolMat = new THREE.MeshStandardMaterial({
     color: ARENA_COLORS.plasmaOrange,
     emissive: ARENA_COLORS.plasmaOrange,
-    emissiveIntensity: 1.65,
-    roughness: 0.25,
+    emissiveMap: tex.arcaneEmissive,
+    emissiveIntensity: 2.2,
+    roughness: 0.22,
   });
   const plasmaPool = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.02, 0.8), plasmaPoolMat);
   plasmaPool.position.y = 0.011;
   group.add(plasmaPool);
 
-  // Griglia metallica protettiva instabile sopra il plasma (sfalsata in Y per evitare z-fighting agli incroci)
-  const grateMat = new THREE.MeshStandardMaterial({
+  // Griglia metallica protettiva instabile sopra il plasma
+  const grateMat = new THREE.MeshPhysicalMaterial({
     color: 0x263145,
-    metalness: 0.85,
-    roughness: 0.28,
+    metalness: 0.88,
+    roughness: 0.5,
+    bumpMap: tex.brushedBump,
+    bumpScale: 0.008,
+    roughnessMap: tex.brushedRoughness,
   });
   for (const offset of [-0.26, 0, 0.26]) {
     const barX = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.02, 0.06), grateMat);
@@ -408,13 +438,13 @@ function buildPlasmaHazardVisual(): SpecialZoneVisual {
   const hazardStudMat = new THREE.MeshStandardMaterial({
     color: ARENA_COLORS.amberWarn,
     emissive: ARENA_COLORS.amberWarn,
-    emissiveIntensity: 1.2,
+    emissiveIntensity: 1.85,
   });
-  const studGeo = new THREE.BoxGeometry(0.08, 0.05, 0.08);
+  const studGeo = new THREE.BoxGeometry(0.08, 0.052, 0.08);
   for (const sx of [-0.38, 0.38]) {
     for (const sz of [-0.38, 0.38]) {
       const stud = new THREE.Mesh(studGeo, hazardStudMat);
-      stud.position.set(sx, 0.035, sz);
+      stud.position.set(sx, 0.036, sz);
       group.add(stud);
     }
   }
@@ -423,30 +453,35 @@ function buildPlasmaHazardVisual(): SpecialZoneVisual {
     group,
     update: (elapsed) => {
       const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5.2);
-      plasmaPoolMat.emissiveIntensity = 1.1 + pulse * 1.4;
-      hazardStudMat.emissiveIntensity = 0.6 + (1 - pulse) * 1.3;
+      plasmaPoolMat.emissiveIntensity = 1.6 + pulse * 1.3;
+      hazardStudMat.emissiveIntensity = 1.1 + (1 - pulse) * 1.2;
     },
   };
 }
 
 function buildArcaneNodeVisual(): SpecialZoneVisual {
   const group = new THREE.Group();
+  const tex = getProceduralTextures();
 
   const baseHex = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.38, 0.43, 0.045, 6),
-    new THREE.MeshStandardMaterial({
+    new THREE.CylinderGeometry(0.38, 0.43, 0.048, 6),
+    new THREE.MeshPhysicalMaterial({
       color: 0x102236,
-      metalness: 0.72,
-      roughness: 0.25,
+      metalness: 0.8,
+      roughness: 0.5,
+      bumpMap: tex.armorBump,
+      bumpScale: 0.012,
+      roughnessMap: tex.armorRoughness,
+      clearcoat: 0.38,
     }),
   );
-  baseHex.position.y = 0.022;
+  baseHex.position.y = 0.024;
   group.add(baseHex);
 
   const runeRingMat = new THREE.MeshStandardMaterial({
     color: 0x38f9d7,
     emissive: 0x38f9d7,
-    emissiveIntensity: 1.6,
+    emissiveIntensity: 2.1,
   });
   const runeRing = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.022, 8, 6), runeRingMat);
   runeRing.rotation.x = Math.PI / 2;
@@ -454,13 +489,15 @@ function buildArcaneNodeVisual(): SpecialZoneVisual {
   group.add(runeRing);
 
   const nanoCore = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(0.12, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0xa0fff0,
+    new THREE.IcosahedronGeometry(0.125, 0),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xb6fff3,
       emissive: 0x38f9d7,
-      emissiveIntensity: 1.9,
-      metalness: 0.4,
-      roughness: 0.2,
+      emissiveMap: tex.arcaneEmissive,
+      emissiveIntensity: 2.55,
+      metalness: 0.25,
+      roughness: 0.14,
+      clearcoat: 1.0,
     }),
   );
   nanoCore.position.y = 0.24;
@@ -473,7 +510,7 @@ function buildArcaneNodeVisual(): SpecialZoneVisual {
       nanoCore.rotation.z = elapsed * 0.8;
       nanoCore.position.y = 0.24 + Math.sin(elapsed * 2.5) * 0.04;
       runeRing.rotation.z = elapsed * 0.5;
-      runeRingMat.emissiveIntensity = 1.2 + 0.6 * Math.sin(elapsed * 3.1);
+      runeRingMat.emissiveIntensity = 1.65 + 0.75 * Math.sin(elapsed * 3.1);
     },
   };
 }

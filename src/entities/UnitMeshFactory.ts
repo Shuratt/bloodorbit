@@ -4,6 +4,7 @@ import type { PathStep } from '../board';
 import type { ClassId, FlagStatus, GridCoord, TeamId, TileData } from '../types/game';
 import { buildAthleteSculpture } from './sculptures';
 import { getTeamPalette } from './sculptures/types';
+import { getProceduralTextures } from './ProceduralTextures';
 
 export interface UnitVisualOptions {
   /** Identificativo univoco dell'atleta nel pool (es. `enforcer_krag_piston`). */
@@ -100,38 +101,51 @@ export function createFlagMesh(ownerTeam: TeamId): FlagVisualHandle {
   root.name = `flag-${ownerTeam.toLowerCase()}`;
 
   const color = ownerTeam === 'PLAYER' ? ARENA_COLORS.playerNeon : ARENA_COLORS.aiNeon;
+  const tex = getProceduralTextures();
   const geoms: THREE.BufferGeometry[] = [];
   const mats: THREE.Material[] = [];
 
-  const emitterGeo = new THREE.CylinderGeometry(0.14, 0.18, 0.08, 8);
-  const poleGeo = new THREE.CylinderGeometry(0.025, 0.032, 1.12, 8);
-  const bannerGeo = new THREE.PlaneGeometry(0.54, 0.34, 6, 2);
-  const gemGeo = new THREE.OctahedronGeometry(0.1, 0);
-  const ringGeo = new THREE.RingGeometry(0.24, 0.3, 24).rotateX(-Math.PI / 2);
+  const emitterGeo = new THREE.CylinderGeometry(0.14, 0.19, 0.09, 8);
+  const poleGeo = new THREE.CylinderGeometry(0.024, 0.032, 1.15, 8);
+  const bannerGeo = new THREE.PlaneGeometry(0.56, 0.36, 8, 2);
+  const gemGeo = new THREE.OctahedronGeometry(0.105, 0);
+  const ringGeo = new THREE.RingGeometry(0.24, 0.31, 24).rotateX(-Math.PI / 2);
   geoms.push(emitterGeo, poleGeo, bannerGeo, gemGeo, ringGeo);
 
-  const emitterMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4e6d,
-    metalness: 0.8,
-    roughness: 0.25,
+  const emitterMat = new THREE.MeshPhysicalMaterial({
+    color: 0x354764,
+    metalness: 0.84,
+    roughness: 0.56,
+    bumpMap: tex.armorBump,
+    bumpScale: 0.014,
+    roughnessMap: tex.armorRoughness,
+    clearcoat: 0.35,
   });
-  const poleMat = new THREE.MeshStandardMaterial({
-    color: 0xc8daf0,
-    metalness: 0.88,
-    roughness: 0.18,
+  const poleMat = new THREE.MeshPhysicalMaterial({
+    color: 0xb6c7de,
+    metalness: 0.9,
+    roughness: 0.45,
+    bumpMap: tex.brushedBump,
+    bumpScale: 0.008,
+    roughnessMap: tex.brushedRoughness,
+    clearcoat: 0.55,
   });
-  const bannerMat = new THREE.MeshStandardMaterial({
+  const bannerMat = new THREE.MeshPhysicalMaterial({
     color,
     emissive: color,
-    emissiveIntensity: 1.55,
+    emissiveMap: tex.arcaneEmissive,
+    emissiveIntensity: 2.15,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.88,
     side: THREE.DoubleSide,
+    roughness: 0.2,
   });
-  const gemMat = new THREE.MeshStandardMaterial({
+  const gemMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     emissive: color,
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 2.8,
+    roughness: 0.08,
+    clearcoat: 1.0,
   });
   const ringMat = new THREE.MeshBasicMaterial({
     color,
@@ -239,13 +253,48 @@ export function createUnitMesh(
   );
   rig.add(skeleton.pelvis);
 
-  const showDecorations = options.showTacticalDecorations ?? true;
+  // Auto-grounding preciso degli stivali/pattini rispetto al piano y = 0 (niente piedini sospesi o affondati)
+  skeleton.pelvis.updateMatrixWorld(true);
+  const legsBox = new THREE.Box3();
+  const legBox = new THREE.Box3();
+  legBox.setFromObject(skeleton.leftLeg);
+  legsBox.union(legBox);
+  legBox.setFromObject(skeleton.rightLeg);
+  legsBox.union(legBox);
+  if (Number.isFinite(legsBox.min.y)) {
+    const groundOffset = 0.008 - legsBox.min.y;
+    skeleton.pelvis.position.y += groundOffset;
+    skeleton.basePose.pelvisY = skeleton.pelvis.position.y;
+  }
 
-  // Anello base di squadra + chevron di orientamento
-  const baseRingGeo = new THREE.RingGeometry(0.31, 0.37, 28).rotateX(-Math.PI / 2);
-  const selectionRingGeo = new THREE.RingGeometry(0.39, 0.45, 28).rotateX(-Math.PI / 2);
-  const facingChevronGeo = new THREE.ConeGeometry(0.06, 0.1, 3).rotateX(Math.PI / 2);
-  geoms.push(baseRingGeo, selectionRingGeo, facingChevronGeo);
+  const showDecorations = options.showTacticalDecorations ?? true;
+  const tex = getProceduralTextures();
+
+  // Ombra di contatto morbida sotto ogni unità (anche nello Studio Preview)
+  const contactShadowGeo = new THREE.PlaneGeometry(0.84, 0.84).rotateX(-Math.PI / 2);
+  const contactShadowMat = new THREE.MeshBasicMaterial({
+    map: tex.contactShadow,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  geoms.push(contactShadowGeo);
+  mats.push(contactShadowMat);
+  const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
+  contactShadow.position.y = 0.014;
+  contactShadow.renderOrder = 1;
+  root.add(contactShadow);
+
+  // Basetta olografica tattica sottile con tacche runiche + freccia frontale
+  const baseRingGeo = new THREE.RingGeometry(0.32, 0.355, 36).rotateX(-Math.PI / 2);
+  const holoTickGeo = new THREE.PlaneGeometry(0.88, 0.88).rotateX(-Math.PI / 2);
+  const selectionRingGeo = new THREE.RingGeometry(0.39, 0.445, 36).rotateX(-Math.PI / 2);
+  const facingChevronGeo = new THREE.ConeGeometry(0.056, 0.125, 3).rotateX(Math.PI / 2);
+  const facingTailGeo = new THREE.BoxGeometry(0.032, 0.008, 0.08);
+  geoms.push(baseRingGeo, holoTickGeo, selectionRingGeo, facingChevronGeo, facingTailGeo);
 
   const baseRingMat = new THREE.MeshBasicMaterial({
     color: palette.neon,
@@ -257,35 +306,59 @@ export function createUnitMesh(
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,
   });
+  const holoTickMat = new THREE.MeshBasicMaterial({
+    color: palette.neon,
+    alphaMap: tex.runeRingAlpha,
+    transparent: true,
+    opacity: 0.46,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
   const selectionRingMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.94,
     side: THREE.DoubleSide,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -5,
     polygonOffsetUnits: -5,
   });
-  const facingMat = new THREE.MeshBasicMaterial({
+  const facingMat = new THREE.MeshStandardMaterial({
     color: palette.neon,
+    emissive: palette.neon,
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
   });
-  mats.push(baseRingMat, selectionRingMat, facingMat);
+  mats.push(baseRingMat, holoTickMat, selectionRingMat, facingMat);
 
   const baseRing = new THREE.Mesh(baseRingGeo, baseRingMat);
   baseRing.position.y = 0.024;
   baseRing.visible = showDecorations;
   root.add(baseRing);
 
+  const holoTickRing = new THREE.Mesh(holoTickGeo, holoTickMat);
+  holoTickRing.position.y = 0.021;
+  holoTickRing.visible = showDecorations;
+  root.add(holoTickRing);
+
   const selectionRing = new THREE.Mesh(selectionRingGeo, selectionRingMat);
   selectionRing.position.y = 0.027;
   selectionRing.visible = false;
   root.add(selectionRing);
 
+  const facingGroup = new THREE.Group();
+  facingGroup.visible = showDecorations;
   const facingChevron = new THREE.Mesh(facingChevronGeo, facingMat);
-  facingChevron.position.set(0, 0.028, 0.39);
-  facingChevron.visible = showDecorations;
-  rig.add(facingChevron);
+  facingChevron.position.set(0, 0.03, 0.415);
+  facingChevron.scale.set(1, 0.35, 1);
+  const facingTail = new THREE.Mesh(facingTailGeo, facingMat);
+  facingTail.position.set(0, 0.028, 0.355);
+  facingGroup.add(facingChevron, facingTail);
+  rig.add(facingGroup);
 
   // Stendardo e aura olografica per Portatore di Bandiera
   const flagMount = new THREE.Group();
@@ -365,21 +438,18 @@ export function createUnitMesh(
   const base = skeleton.basePose;
 
   const resetLimbsToBasePose = (): void => {
-    skeleton.pelvis.position.y = base.pelvisY;
-    skeleton.pelvis.rotation.x = base.pelvisRotX;
-    skeleton.torso.rotation.x = base.torsoRotX;
-    skeleton.torso.rotation.y = base.torsoRotY;
-    skeleton.torso.rotation.z = 0;
-    skeleton.head.rotation.x = base.headRotX;
-    skeleton.head.rotation.y = 0;
-    skeleton.leftArm.rotation.x = base.leftArmRotX;
-    skeleton.leftArm.rotation.z = base.leftArmRotZ;
-    skeleton.rightArm.rotation.x = base.rightArmRotX;
-    skeleton.rightArm.rotation.z = base.rightArmRotZ;
-    skeleton.leftLeg.rotation.x = base.leftLegRotX;
-    skeleton.leftLeg.rotation.z = 0;
-    skeleton.rightLeg.rotation.x = base.rightLegRotX;
-    skeleton.rightLeg.rotation.z = 0;
+    skeleton.pelvis.position.set(0, base.pelvisY, 0);
+    skeleton.pelvis.rotation.set(base.pelvisRotX, base.pelvisRotY, 0);
+    skeleton.torso.rotation.set(base.torsoRotX, base.torsoRotY, base.torsoRotZ);
+    skeleton.head.rotation.set(base.headRotX, base.headRotY, 0);
+    skeleton.leftArm.rotation.set(base.leftArmRotX, 0, base.leftArmRotZ);
+    skeleton.rightArm.rotation.set(base.rightArmRotX, 0, base.rightArmRotZ);
+    skeleton.leftElbow.rotation.x = base.leftElbowRotX;
+    skeleton.rightElbow.rotation.x = base.rightElbowRotX;
+    skeleton.leftLeg.rotation.set(base.leftLegRotX, 0, base.leftLegRotZ);
+    skeleton.rightLeg.rotation.set(base.rightLegRotX, 0, base.rightLegRotZ);
+    skeleton.leftKnee.rotation.x = base.leftKneeRotX;
+    skeleton.rightKnee.rotation.x = base.rightKneeRotX;
   };
 
   const syncFlagVisibility = (): void => {
@@ -392,7 +462,8 @@ export function createUnitMesh(
     if (!showDecorations) {
       readyPip.visible = false;
       baseRing.visible = false;
-      facingChevron.visible = false;
+      holoTickRing.visible = false;
+      facingGroup.visible = false;
       return;
     }
 
@@ -404,26 +475,34 @@ export function createUnitMesh(
       readyPipMat.color.setHex(pipColor);
       readyPipMat.emissive.setHex(pipColor);
     }
-    baseRingMat.color.setHex(
+    const ringHex =
       actionStatus === 'EXHAUSTED'
         ? 0x4b5c78
         : actionStatus === 'PARTIAL'
           ? ARENA_COLORS.amberWarn
-          : palette.neon,
-    );
-    baseRingMat.opacity = actionStatus === 'EXHAUSTED' ? 0.28 : 0.85;
+          : palette.neon;
+    baseRingMat.color.setHex(ringHex);
+    baseRingMat.opacity = actionStatus === 'EXHAUSTED' ? 0.28 : 0.86;
+    holoTickMat.color.setHex(ringHex);
+    holoTickMat.opacity = actionStatus === 'EXHAUSTED' ? 0.16 : 0.48;
+    facingMat.color.setHex(ringHex);
+    facingMat.emissive.setHex(ringHex);
   };
 
   const applyImmediateKnockdownPose = (down: boolean): void => {
     rig.rotation.x = down ? -Math.PI * 0.45 : 0;
     rig.position.y = down ? 0.14 : 0;
     if (down) {
-      skeleton.leftArm.rotation.z = -0.68;
-      skeleton.rightArm.rotation.z = 0.68;
-      skeleton.leftArm.rotation.x = -0.45;
-      skeleton.rightArm.rotation.x = -0.45;
+      skeleton.leftArm.rotation.z = -0.72;
+      skeleton.rightArm.rotation.z = 0.72;
+      skeleton.leftArm.rotation.x = -0.42;
+      skeleton.rightArm.rotation.x = -0.42;
+      skeleton.leftElbow.rotation.x = -0.25;
+      skeleton.rightElbow.rotation.x = -0.25;
       skeleton.leftLeg.rotation.z = -0.18;
       skeleton.rightLeg.rotation.z = 0.18;
+      skeleton.leftKnee.rotation.x = 0.28;
+      skeleton.rightKnee.rotation.x = 0.18;
       skeleton.head.rotation.x = 0.22;
     } else {
       resetLimbsToBasePose();
@@ -591,11 +670,15 @@ export function createUnitMesh(
           const arc = Math.sin(t * Math.PI);
           root.position.lerpVectors(fromWorld, toWorld, t);
           root.position.y += arc * arcHeight;
-          skeleton.torso.rotation.x = base.torsoRotX + arc * 0.32;
-          skeleton.leftArm.rotation.x = base.leftArmRotX - arc * 0.9;
-          skeleton.rightArm.rotation.x = base.rightArmRotX - arc * 0.9;
-          skeleton.leftLeg.rotation.x = arc * 0.45;
-          skeleton.rightLeg.rotation.x = -arc * 0.35;
+          skeleton.torso.rotation.x = base.torsoRotX + arc * 0.36;
+          skeleton.leftArm.rotation.x = base.leftArmRotX - arc * 0.95;
+          skeleton.rightArm.rotation.x = base.rightArmRotX - arc * 0.95;
+          skeleton.leftElbow.rotation.x = base.leftElbowRotX - arc * 0.35;
+          skeleton.rightElbow.rotation.x = base.rightElbowRotX - arc * 0.35;
+          skeleton.leftLeg.rotation.x = base.leftLegRotX - arc * 0.45;
+          skeleton.leftKnee.rotation.x = base.leftKneeRotX + arc * 0.65;
+          skeleton.rightLeg.rotation.x = base.rightLegRotX + arc * 0.35;
+          skeleton.rightKnee.rotation.x = base.rightKneeRotX + arc * 0.4;
         },
         () => {
           actionPoseActive = false;
@@ -631,13 +714,17 @@ export function createUnitMesh(
             punch = 1 - (t - 0.55) / 0.45;
           }
 
-          skeleton.pelvis.position.set(dir.x * punch, base.pelvisY, dir.z * punch);
-          skeleton.torso.rotation.x = base.torsoRotX - windup * 0.18 + punch * 0.34;
-          skeleton.torso.rotation.y = windup * -0.35 + punch * 0.42;
-          skeleton.rightArm.rotation.x = base.rightArmRotX - windup * 0.8 - punch * 1.15;
-          skeleton.leftArm.rotation.x = base.leftArmRotX + punch * 0.45;
-          skeleton.leftLeg.rotation.x = punch * 0.35;
-          skeleton.rightLeg.rotation.x = -punch * 0.35;
+          skeleton.pelvis.position.set(dir.x * punch, base.pelvisY - punch * 0.025, dir.z * punch);
+          skeleton.pelvis.rotation.y = base.pelvisRotY + windup * -0.28 + punch * 0.32;
+          skeleton.torso.rotation.x = base.torsoRotX - windup * 0.2 + punch * 0.38;
+          skeleton.torso.rotation.y = base.torsoRotY + windup * -0.42 + punch * 0.52;
+          skeleton.rightArm.rotation.x = base.rightArmRotX - windup * 0.85 - punch * 1.18;
+          skeleton.rightElbow.rotation.x = base.rightElbowRotX + punch * 0.48 - windup * 0.22;
+          skeleton.leftArm.rotation.x = base.leftArmRotX + punch * 0.52;
+          skeleton.leftElbow.rotation.x = base.leftElbowRotX - windup * 0.2;
+          skeleton.leftLeg.rotation.x = base.leftLegRotX - punch * 0.32;
+          skeleton.leftKnee.rotation.x = base.leftKneeRotX + punch * 0.3;
+          skeleton.rightLeg.rotation.x = base.rightLegRotX + punch * 0.28;
         },
         () => {
           actionPoseActive = false;
@@ -679,23 +766,29 @@ export function createUnitMesh(
       }
       actionPoseActive = true;
       pushTween(
-        0.42,
+        0.44,
         (t) => {
           const flare = Math.sin(t * Math.PI);
-          skeleton.pelvis.position.y = base.pelvisY + flare * 0.06;
-          skeleton.torso.rotation.x = base.torsoRotX - flare * 0.16;
-          skeleton.head.rotation.x = -flare * 0.18;
-          skeleton.leftArm.rotation.x = base.leftArmRotX - flare * 0.95;
-          skeleton.leftArm.rotation.z = base.leftArmRotZ - flare * 0.45;
-          skeleton.rightArm.rotation.x = base.rightArmRotX - flare * 1.15;
-          skeleton.rightArm.rotation.z = base.rightArmRotZ + flare * 0.45;
-          skeleton.teamNeonMat.emissiveIntensity = 1.85 + flare * 2.2;
-          skeleton.accentMat.emissiveIntensity = 1.35 + flare * 2.0;
+          skeleton.pelvis.position.y = base.pelvisY + flare * 0.075;
+          skeleton.torso.rotation.x = base.torsoRotX - flare * 0.18;
+          skeleton.head.rotation.x = base.headRotX - flare * 0.2;
+          skeleton.leftArm.rotation.x = base.leftArmRotX - flare * 0.92;
+          skeleton.leftArm.rotation.z = base.leftArmRotZ - flare * 0.48;
+          skeleton.leftElbow.rotation.x = base.leftElbowRotX + flare * 0.32;
+          skeleton.rightArm.rotation.x = base.rightArmRotX - flare * 1.12;
+          skeleton.rightArm.rotation.z = base.rightArmRotZ + flare * 0.48;
+          skeleton.rightElbow.rotation.x = base.rightElbowRotX + flare * 0.38;
+          skeleton.teamNeonMat.emissiveIntensity = 2.15 + flare * 1.85;
+          skeleton.accentMat.emissiveIntensity = 1.75 + flare * 1.65;
+          skeleton.visorMat.emissiveIntensity = 2.75 + flare * 1.75;
+          skeleton.bladeMat.emissiveIntensity = 2.6 + flare * 1.9;
         },
         () => {
           actionPoseActive = false;
-          skeleton.teamNeonMat.emissiveIntensity = 1.85;
-          skeleton.accentMat.emissiveIntensity = 1.35;
+          skeleton.teamNeonMat.emissiveIntensity = 2.15;
+          skeleton.accentMat.emissiveIntensity = 1.75;
+          skeleton.visorMat.emissiveIntensity = 2.75;
+          skeleton.bladeMat.emissiveIntensity = 2.6;
           if (!isKnockedDown) resetLimbsToBasePose();
           onComplete?.();
         },
@@ -765,32 +858,56 @@ export function createUnitMesh(
       }
 
       if (!isKnockedDown && !actionPoseActive) {
-        const breathSpeed = isExhausted ? 1.6 : 2.9;
-        const breathAmp = isExhausted ? 0.01 : 0.02;
+        const breathSpeed = isExhausted ? 1.6 : 2.85;
+        const breathAmp = isExhausted ? 0.01 : 0.022;
         const breath = Math.sin(elapsedSeconds * breathSpeed);
 
         const stride = Math.sin(runCyclePhase);
-        const bounce = Math.abs(Math.sin(runCyclePhase)) * 0.032 * runBlend;
+        const strideCos = Math.cos(runCyclePhase);
+        const bounce = Math.abs(stride) * 0.036 * runBlend;
 
         skeleton.pelvis.position.y = base.pelvisY + breath * breathAmp * (1 - runBlend) + bounce;
-        skeleton.pelvis.rotation.x = base.pelvisRotX + runBlend * 0.14;
+        skeleton.pelvis.rotation.x = base.pelvisRotX + runBlend * 0.16;
+        skeleton.pelvis.rotation.y =
+          base.pelvisRotY * (1 - runBlend) + stride * -0.1 * runBlend;
+
         skeleton.torso.rotation.x =
-          base.torsoRotX + runBlend * 0.24 + breath * 0.025 * (1 - runBlend);
-        skeleton.torso.rotation.y = stride * 0.1 * runBlend;
+          base.torsoRotX + runBlend * 0.24 + breath * 0.028 * (1 - runBlend);
+        skeleton.torso.rotation.y =
+          base.torsoRotY * (1 - runBlend) + stride * 0.18 * runBlend;
+        skeleton.torso.rotation.z =
+          base.torsoRotZ * (1 - runBlend) + strideCos * 0.045 * runBlend;
 
         skeleton.head.rotation.y =
-          Math.sin(elapsedSeconds * 1.15) * 0.08 * (1 - runBlend);
-        skeleton.head.rotation.x = base.headRotX - runBlend * 0.12;
+          base.headRotY * (1 - runBlend) + Math.sin(elapsedSeconds * 1.15) * 0.09 * (1 - runBlend);
+        skeleton.head.rotation.x = base.headRotX - runBlend * 0.16;
 
-        // Gambe e braccia alternate in corsa + leggera oscillazione idle
+        // Gambe e ginocchia alternate in corsa + leggera molleggiatura idle
+        const idleKneePulse = breath * 0.035 * (1 - runBlend);
+        skeleton.leftLeg.rotation.x =
+          base.leftLegRotX * (1 - runBlend) + stride * 0.68 * runBlend;
+        skeleton.rightLeg.rotation.x =
+          base.rightLegRotX * (1 - runBlend) - stride * 0.68 * runBlend;
+
+        skeleton.leftKnee.rotation.x =
+          base.leftKneeRotX * (1 - runBlend) +
+          idleKneePulse +
+          Math.max(0, -stride + 0.35) * 0.62 * runBlend;
+        skeleton.rightKnee.rotation.x =
+          base.rightKneeRotX * (1 - runBlend) +
+          idleKneePulse +
+          Math.max(0, stride + 0.35) * 0.62 * runBlend;
+
+        // Braccia e gomiti con swing energetico opposto alle gambe
         const idleArmSway = Math.sin(elapsedSeconds * breathSpeed + 0.5) * 0.055 * (1 - runBlend);
-        skeleton.leftLeg.rotation.x = base.leftLegRotX + stride * 0.65 * runBlend;
-        skeleton.rightLeg.rotation.x = base.rightLegRotX - stride * 0.65 * runBlend;
-
         skeleton.leftArm.rotation.x =
-          base.leftArmRotX - stride * 0.55 * runBlend + idleArmSway;
+          base.leftArmRotX - stride * 0.6 * runBlend + idleArmSway;
         skeleton.rightArm.rotation.x =
-          base.rightArmRotX + stride * 0.55 * runBlend - idleArmSway;
+          base.rightArmRotX + stride * 0.6 * runBlend - idleArmSway;
+        skeleton.leftElbow.rotation.x =
+          base.leftElbowRotX - (Math.max(0, -stride) * 0.38 + 0.16) * runBlend;
+        skeleton.rightElbow.rotation.x =
+          base.rightElbowRotX - (Math.max(0, stride) * 0.38 + 0.16) * runBlend;
 
         for (const updater of skeleton.ambientUpdaters) {
           updater(elapsedSeconds, isMoving);
@@ -802,6 +919,9 @@ export function createUnitMesh(
         if (readyPip.visible) {
           readyPip.rotation.y = elapsedSeconds * 2.6;
           readyPip.position.y = 1.28 + Math.sin(elapsedSeconds * 4.0) * 0.04;
+        }
+        if (holoTickRing.visible) {
+          holoTickRing.rotation.z = elapsedSeconds * 0.35;
         }
         if (isSelected) {
           selectionRing.scale.setScalar(1 + Math.sin(elapsedSeconds * 5.2) * 0.06);
@@ -850,13 +970,15 @@ export function createMirageDecoyMesh(team: TeamId): DecoyVisualHandle {
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,
   });
-  const holoMat = new THREE.MeshStandardMaterial({
+  const holoMat = new THREE.MeshPhysicalMaterial({
     color,
     emissive: color,
-    emissiveIntensity: 1.85,
+    emissiveMap: getProceduralTextures().arcaneEmissive,
+    emissiveIntensity: 2.15,
     transparent: true,
-    opacity: 0.46,
-    roughness: 0.2,
+    opacity: 0.5,
+    roughness: 0.18,
+    clearcoat: 0.6,
   });
   const wireMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,

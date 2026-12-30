@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 
 export interface SceneManagerOptions {
   container: HTMLElement;
@@ -61,6 +66,10 @@ export class SceneManager {
   private transition: CameraTransition | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private composerTarget: THREE.WebGLRenderTarget;
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
+  private smaaPass: SMAAPass | null = null;
   private shakeIntensity = 0;
   private shakeDuration = 0;
   private shakeElapsed = 0;
@@ -92,16 +101,51 @@ export class SceneManager {
     this.camera.position.copy(this.defaultCameraPosition);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const pixelRatio = Math.min(window.devicePixelRatio, 2);
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
+
+    // Pipeline cinematografica HDR: RenderPass -> UnrealBloomPass selettivo -> MSAA/SMAA -> OutputPass (ACES)
+    const isWebGL2 = this.renderer.capabilities.isWebGL2;
+    this.composerTarget = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.floor(width * pixelRatio)),
+      Math.max(1, Math.floor(height * pixelRatio)),
+      {
+        type: THREE.HalfFloatType,
+        samples: isWebGL2 ? 4 : 0,
+      },
+    );
+    this.composer = new EffectComposer(this.renderer, this.composerTarget);
+    this.composer.setPixelRatio(pixelRatio);
+    this.composer.setSize(width, height);
+
+    const renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(renderPass);
+
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.30, // strength calibrata: alone netto senza velare l'arena
+      0.38, // radius morbido
+      1.12, // threshold alta HDR: zero bloom su metalli/ceramiche, solo emissivi puri
+    );
+    this.composer.addPass(this.bloomPass);
+
+    if (!isWebGL2) {
+      this.smaaPass = new SMAAPass();
+      this.composer.addPass(this.smaaPass);
+    }
+
+    const outputPass = new OutputPass();
+    this.composer.addPass(outputPass);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.configureControls();
@@ -141,58 +185,58 @@ export class SceneManager {
     const roomEnv = new RoomEnvironment();
     this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.78;
+    this.scene.environmentIntensity = 0.44;
     roomEnv.dispose();
     pmremGenerator.dispose();
   }
 
   private setupLighting(): void {
-    // Luce ambientale emisferica calibrata per leggere armature e dettagli in ombra
-    const hemiLight = new THREE.HemisphereLight(0xb8e0ff, 0x263252, 0.92);
+    // Luce ambientale emisferica calibrata sotto la soglia bloom HDR (1.12)
+    const hemiLight = new THREE.HemisphereLight(0xa8d4ff, 0x1e2a48, 0.56);
     this.scene.add(hemiLight);
 
-    // Luce principale da stadio (ombra morbida)
-    const stadiumKey = new THREE.DirectionalLight(0xf6f9ff, 2.35);
-    stadiumKey.position.set(8, 18, 10);
+    // Luce principale da stadio (ombra morbida, metalli/ceramiche nitidi senza bruciare)
+    const stadiumKey = new THREE.DirectionalLight(0xf2f6ff, 1.36);
+    stadiumKey.position.set(8.5, 19, 10.5);
     stadiumKey.castShadow = true;
     stadiumKey.shadow.mapSize.set(2048, 2048);
     stadiumKey.shadow.camera.near = 2;
-    stadiumKey.shadow.camera.far = 48;
-    stadiumKey.shadow.camera.left = -13;
-    stadiumKey.shadow.camera.right = 13;
-    stadiumKey.shadow.camera.top = 11;
-    stadiumKey.shadow.camera.bottom = -11;
+    stadiumKey.shadow.camera.far = 52;
+    stadiumKey.shadow.camera.left = -14;
+    stadiumKey.shadow.camera.right = 14;
+    stadiumKey.shadow.camera.top = 12;
+    stadiumKey.shadow.camera.bottom = -12;
     stadiumKey.shadow.bias = -0.0004;
     stadiumKey.shadow.normalBias = 0.025;
     this.scene.add(stadiumKey);
 
     // Luce di riempimento frontale/opposta morbida
-    const stadiumFill = new THREE.DirectionalLight(0xa4c4ff, 0.95);
-    stadiumFill.position.set(-10, 12, 11);
+    const stadiumFill = new THREE.DirectionalLight(0x8cb4f5, 0.58);
+    stadiumFill.position.set(-10.5, 12, 11);
     this.scene.add(stadiumFill);
 
-    // Rim Light fredda posteriore-sinistra (stacca silhouette e bordi metallici)
-    const coolRimLight = new THREE.DirectionalLight(0x78e8ff, 1.45);
+    // Rim Light fredda posteriore-sinistra (stacca silhouette e spigoli metallici)
+    const coolRimLight = new THREE.DirectionalLight(0x66dcff, 0.82);
     coolRimLight.position.set(-12, 9.5, -13);
     this.scene.add(coolRimLight);
 
     // Rim Light calda posteriore-destra (contrasto cromatico su corazze e metalli)
-    const warmRimLight = new THREE.DirectionalLight(0xff9c6e, 1.25);
+    const warmRimLight = new THREE.DirectionalLight(0xff8e5c, 0.7);
     warmRimLight.position.set(13, 8.5, -12);
     this.scene.add(warmRimLight);
 
     // Accenti neon Ciano (metà campo PLAYER) e Cremisi (metà campo AI)
-    const cyanAccent = new THREE.PointLight(0x00f0ff, 34, 26, 1.45);
-    cyanAccent.position.set(-9.5, 5.5, 0);
+    const cyanAccent = new THREE.PointLight(0x00f0ff, 22, 26, 1.5);
+    cyanAccent.position.set(-9.5, 5.2, 0);
     this.scene.add(cyanAccent);
 
-    const crimsonAccent = new THREE.PointLight(0xff1744, 34, 26, 1.45);
-    crimsonAccent.position.set(9.5, 5.5, 0);
+    const crimsonAccent = new THREE.PointLight(0xff1744, 22, 26, 1.5);
+    crimsonAccent.position.set(9.5, 5.2, 0);
     this.scene.add(crimsonAccent);
 
-    // Luce zenitale neutra sul centro campo per la zona bandiera
-    const centerSpot = new THREE.SpotLight(0xffffff, 26, 28, Math.PI / 5, 0.55, 1.4);
-    centerSpot.position.set(0, 14, 0);
+    // Luce zenitale morbida sul centro campo per leggere la zona bandiera
+    const centerSpot = new THREE.SpotLight(0xeef4ff, 16, 28, Math.PI / 4.8, 0.6, 1.5);
+    centerSpot.position.set(0, 14.5, 0);
     centerSpot.target.position.set(0, 0, 0);
     this.scene.add(centerSpot);
     this.scene.add(centerSpot.target);
@@ -292,9 +336,14 @@ export class SceneManager {
     if (this.disposed) return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
+    const pixelRatio = Math.min(window.devicePixelRatio, 2);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
+    this.composer.setPixelRatio(pixelRatio);
+    this.composer.setSize(width, height);
+    this.bloomPass.resolution.set(width, height);
   };
 
   /**
@@ -389,7 +438,7 @@ export class SceneManager {
         this.shakeIntensity = 0;
       }
 
-      this.renderer.render(this.scene, this.camera);
+      this.composer.render();
 
       if (hasShake) {
         this.camera.position.sub(this.shakeOffset);
@@ -550,6 +599,10 @@ export class SceneManager {
 
     this.updateCallbacks.clear();
     this.controls.dispose();
+    this.bloomPass.dispose();
+    this.smaaPass?.dispose();
+    this.composer.dispose();
+    this.composerTarget.dispose();
     this.scene.environment = null;
     this.envRenderTarget?.dispose();
     this.envRenderTarget = null;

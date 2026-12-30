@@ -31,3 +31,9 @@ export type {
   UnitVisualHandle,
   UnitVisualOptions,
 } from './UnitMeshFactory';
+
+export {
+  disposeProceduralTextures,
+  getProceduralTextures,
+} from './ProceduralTextures';
+export type { ProceduralTexturePack } from './ProceduralTextures';

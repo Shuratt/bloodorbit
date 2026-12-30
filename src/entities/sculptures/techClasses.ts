@@ -2,10 +2,13 @@ import * as THREE from 'three';
 import type { TeamId } from '../../types/game';
 import {
   type ArticulatedRig,
+  attachLayeredPauldron,
+  attachSegmentedHorn,
+  buildSculptedHelm,
   createArticulatedSkeleton,
   createAthleteMaterials,
   createBeveledPlate,
-  createLathePart,
+  createSplineLathePart,
   createTubePart,
   enableRigShadows,
   trackGeo,
@@ -13,9 +16,8 @@ import {
 
 /**
  * 8. Nyx-09 "Loom" Vance (`weaver_nyx_loom`)
- * Technomancer Weaver: ceramica avorio + viola arcano + oro,
- * veste stratificata, cappuccio runico tri-lente, cavi neurali,
- * 3 emettitori esagonali dorsali + 2 nuclei icosaedrici orbitanti + Scettro Telaio.
+ * Technomancer Weaver: postura fluttuante e mistica, tunica tecno-tessile stratificata,
+ * cappuccio runico tri-lente, arco di 3 emettitori esagonali + Scettro Telaio giroscopico.
  */
 export function buildNyxLoomRig(
   team: TeamId,
@@ -25,11 +27,13 @@ export function buildNyxLoomRig(
   const m = createAthleteMaterials(
     team,
     {
-      titaniumHex: 0xaab4cf,
-      polymerHex: 0x262642,
-      secondaryHex: 0xedeaf5, // Avorio ceramico
-      secondaryMetalness: 0.2,
-      secondaryRoughness: 0.3,
+      titaniumHex: 0x8d97b3,
+      polymerHex: 0x21213b,
+      fabricHex: 0x281e48,
+      secondaryHex: 0xcbc7d8,
+      secondaryMetalness: 0.22,
+      secondaryRoughness: 0.48,
+      secondaryClearcoat: 0.65,
       accentHex: 0xb84dff,
     },
     mats,
@@ -41,43 +45,57 @@ export function buildNyxLoomRig(
       hipSpread: 0.095,
       legRadius: 0.042,
       legLength: 0.4,
-      torsoHeight: 0.34,
-      torsoRadius: 0.11,
-      shoulderWidth: 0.19,
-      shoulderY: 0.3,
+      torsoHeight: 0.36,
+      torsoRadius: 0.112,
+      shoulderWidth: 0.195,
+      shoulderY: 0.31,
       armRadius: 0.035,
-      armLength: 0.31,
-      headY: 0.4,
-      leftArmRotX: -0.25,
-      leftArmRotZ: -0.18,
+      armLength: 0.32,
+      headY: 0.42,
+      tassetScale: 1.05,
+      pelvisRotY: 0.14,
+      torsoRotX: -0.04,
+      torsoRotY: -0.2,
+      headRotX: 0.05,
+      headRotY: 0.14,
+      leftArmRotX: -0.46,
+      leftArmRotZ: -0.32,
+      leftElbowRotX: -0.78,
       rightArmRotX: -0.38,
-      rightArmRotZ: 0.16,
+      rightArmRotZ: 0.22,
+      rightElbowRotX: -0.66,
+      leftLegRotX: -0.1,
+      leftLegRotZ: -0.04,
+      leftKneeRotX: 0.14,
+      rightLegRotX: 0.08,
+      rightLegRotZ: 0.04,
+      rightKneeRotX: 0.12,
     },
     m,
     geoms,
   );
 
-  // Tunica inferiore svasata tramite LatheGeometry
-  const robeGeo = createLathePart(
+  const robeGeo = createSplineLathePart(
     [
-      [0.18, -0.32],
-      [0.145, -0.12],
+      [0.2, -0.32],
+      [0.165, -0.18],
+      [0.132, -0.06],
       [0.11, 0.04],
     ],
-    10,
+    8,
+    12,
     geoms,
   );
-  const robe = new THREE.Mesh(robeGeo, m.polymer);
-  robe.position.set(0, 0.02, 0);
+  const robe = new THREE.Mesh(robeGeo, m.fabric);
+  robe.position.set(0, 0.015, 0);
   rig.pelvis.add(robe);
 
-  // Corpetto tecnomante + mantellina
   const chestPlateGeo = createBeveledPlate(
     [
-      [-0.14, 0.14],
-      [0.14, 0.14],
-      [0.09, -0.12],
-      [-0.09, -0.12],
+      [-0.145, 0.145],
+      [0.145, 0.145],
+      [0.092, -0.12],
+      [-0.092, -0.12],
     ],
     0.11,
     0.014,
@@ -85,15 +103,17 @@ export function buildNyxLoomRig(
     geoms,
   );
   const chestPlate = new THREE.Mesh(chestPlateGeo, m.secondary);
-  chestPlate.position.set(0, 0.19, 0.045);
+  chestPlate.position.set(0, 0.22, 0.045);
   rig.torso.add(chestPlate);
 
-  // Rig dorsale: arco di 3 emettitori esagonali + cavi neurali + 2 nuclei orbitanti
-  const hexEmitterGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 0.032, 6), geoms);
+  attachLayeredPauldron(rig.leftArm, -1, 0.96, m.secondary, m.titanium, m.accent, geoms);
+  attachLayeredPauldron(rig.rightArm, 1, 0.96, m.secondary, m.titanium, m.accent, geoms);
+
+  const hexEmitterGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.056, 0.032, 6), geoms);
   const hexOffsets: Array<[number, number, number]> = [
-    [-0.18, 0.12, -0.05],
-    [0, 0.22, -0.07],
-    [0.18, 0.12, -0.05],
+    [-0.19, 0.13, -0.05],
+    [0, 0.24, -0.07],
+    [0.19, 0.13, -0.05],
   ];
   const hexEmitters: THREE.Mesh[] = [];
   for (const [hx, hy, hz] of hexOffsets) {
@@ -103,92 +123,116 @@ export function buildNyxLoomRig(
     rig.dorsalRig.add(hex);
     hexEmitters.push(hex);
 
-    const cableGeo = createTubePart(
-      [
-        new THREE.Vector3(0, 0.05, 0.02),
-        new THREE.Vector3(hx * 0.6, hy * 0.7, hz * 0.4),
-        new THREE.Vector3(hx, hy, hz),
-      ],
-      0.013,
-      8,
-      6,
-      geoms,
+    rig.dorsalRig.add(
+      new THREE.Mesh(
+        createTubePart(
+          [
+            new THREE.Vector3(0, 0.05, 0.02),
+            new THREE.Vector3(hx * 0.62, hy * 0.7, hz * 0.4),
+            new THREE.Vector3(hx, hy, hz),
+          ],
+          0.013,
+          8,
+          6,
+          geoms,
+        ),
+        m.titanium,
+      ),
     );
-    rig.dorsalRig.add(new THREE.Mesh(cableGeo, m.titanium));
   }
 
-  // Nuclei arcani flottanti orbitanti
   const orbitGroup = new THREE.Group();
-  orbitGroup.position.set(0, 0.2, 0);
+  orbitGroup.position.set(0, 0.22, 0);
   rig.torso.add(orbitGroup);
 
   const arcaneCoreGeo = trackGeo(new THREE.IcosahedronGeometry(0.052, 0), geoms);
   for (const angle of [0, Math.PI]) {
-    const core = new THREE.Mesh(arcaneCoreGeo, m.teamNeon);
-    core.position.set(Math.cos(angle) * 0.28, 0, Math.sin(angle) * 0.28);
+    const core = new THREE.Mesh(arcaneCoreGeo, m.blade);
+    core.position.set(Math.cos(angle) * 0.29, 0, Math.sin(angle) * 0.29);
     orbitGroup.add(core);
   }
 
-  // Scettro Telaio sul braccio destro (`weaponOrRig`)
-  const staffGeo = createLathePart(
+  const staffGeo = createSplineLathePart(
     [
-      [0.012, -0.24],
-      [0.022, 0.1],
-      [0.03, 0.32],
-      [0.016, 0.36],
+      [0.012, -0.26],
+      [0.024, 0.08],
+      [0.032, 0.34],
+      [0.018, 0.4],
     ],
+    8,
     10,
     geoms,
   );
   const staff = new THREE.Mesh(staffGeo, m.titanium);
-  staff.position.set(0.02, -0.26, 0.08);
-  staff.rotation.x = 0.2;
+  staff.position.set(0.02, 0.04, 0.04);
+  staff.rotation.x = 0.28;
   rig.weaponOrRig.add(staff);
 
-  const staffGimbalGeo = trackGeo(new THREE.TorusGeometry(0.075, 0.012, 8, 16), geoms);
-  const staffGimbal = new THREE.Mesh(staffGimbalGeo, m.secondary);
-  staffGimbal.position.set(0.02, 0.16, 0.17);
+  const staffGimbal = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.078, 0.012, 8, 16), geoms),
+    m.secondary,
+  );
+  staffGimbal.position.set(0.02, 0.42, 0.16);
   rig.weaponOrRig.add(staffGimbal);
 
-  const staffOrbGeo = trackGeo(new THREE.OctahedronGeometry(0.045, 0), geoms);
-  const staffOrb = new THREE.Mesh(staffOrbGeo, m.teamNeon);
-  staffOrb.position.set(0.02, 0.16, 0.17);
+  const staffOrb = new THREE.Mesh(
+    trackGeo(new THREE.OctahedronGeometry(0.048, 0), geoms),
+    m.blade,
+  );
+  staffOrb.position.set(0.02, 0.42, 0.16);
   rig.weaponOrRig.add(staffOrb);
 
-  // Holo-Matrice sul polso sinistro
-  const matrixGeo = trackGeo(new THREE.RingGeometry(0.04, 0.07, 6), geoms);
-  const matrix = new THREE.Mesh(matrixGeo, m.holoGlow);
-  matrix.position.set(-0.04, -0.28, 0.06);
-  matrix.rotation.y = -Math.PI / 2;
-  rig.leftArm.add(matrix);
+  const matrix = new THREE.Mesh(
+    trackGeo(new THREE.RingGeometry(0.044, 0.078, 6), geoms),
+    m.holoGlow,
+  );
+  matrix.position.set(-0.02, -0.16, 0.085);
+  matrix.rotation.y = -Math.PI / 3;
+  rig.leftElbow.add(matrix);
 
-  // Cappuccio runico e maschera tri-lente
-  const hoodGeo = createBeveledPlate(
+  const hoodGeo = createSplineLathePart(
     [
-      [-0.1, -0.02],
-      [0.1, -0.02],
-      [0.11, 0.16],
-      [0, 0.23],
-      [-0.11, 0.16],
+      [0.098, -0.02],
+      [0.125, 0.06],
+      [0.12, 0.16],
+      [0.082, 0.22],
+      [0.008, 0.255],
     ],
-    0.16,
-    0.014,
-    0.014,
+    8,
+    10,
     geoms,
   );
-  const hood = new THREE.Mesh(hoodGeo, m.secondary);
-  hood.position.set(0, 0.01, -0.01);
+  const hood = new THREE.Mesh(hoodGeo, m.fabric);
+  hood.scale.set(1.04, 1.0, 1.15);
+  hood.position.set(0, 0.0, -0.02);
   rig.head.add(hood);
+
+  const facePlateGeo = createBeveledPlate(
+    [
+      [-0.07, 0.01],
+      [0.07, 0.01],
+      [0.062, 0.155],
+      [0, 0.18],
+      [-0.062, 0.155],
+    ],
+    0.06,
+    0.008,
+    0.008,
+    geoms,
+  );
+  const facePlate = new THREE.Mesh(facePlateGeo, m.secondary);
+  facePlate.position.set(0, 0.01, 0.068);
+  rig.head.add(facePlate);
 
   const triLensGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.03, 8), geoms);
   for (const [lx, ly] of [
-    [-0.036, 0.095],
-    [0.036, 0.095],
-    [0, 0.135],
+    [-0.034, 0.096],
+    [0.034, 0.096],
+    [0, 0.136],
   ] as const) {
-    const lens = new THREE.Mesh(triLensGeo, m.teamNeon);
+    const lens = new THREE.Mesh(triLensGeo, m.visor);
     lens.rotation.x = Math.PI / 2;
-    lens.position.set(lx, ly, 0.085);
+    lens.position.set(lx, ly, 0.095);
     rig.head.add(lens);
   }
 
@@ -197,6 +241,7 @@ export function buildNyxLoomRig(
     staffGimbal.rotation.y = elapsed * 2.6;
     staffGimbal.rotation.x = Math.sin(elapsed * 1.9) * 0.35;
     staffOrb.rotation.y = -elapsed * 3.1;
+    matrix.rotation.z = -elapsed * 1.8;
     hexEmitters.forEach((hex, i) => {
       hex.rotation.y = elapsed * (i % 2 === 0 ? 1.5 : -1.5);
     });
@@ -208,8 +253,8 @@ export function buildNyxLoomRig(
 
 /**
  * 9. Zik "Spark" Ratchet (`qb_zik_ratchet`)
- * Synth-Goblin Quarterback: titanio spazzolato + rame dorato,
- * zaino a doppia bobina dinamo con cavo diretto al Mag-Cannon pesante, visore multi-lente da aviatore.
+ * Synth-Goblin Quarterback: postura carica da lanciatore, zaino doppia bobina dinamo,
+ * Mag-Cannon pesante al plasma e visore asimmetrico multi-lente.
  */
 export function buildZikSparkRig(
   team: TeamId,
@@ -219,11 +264,12 @@ export function buildZikSparkRig(
   const m = createAthleteMaterials(
     team,
     {
-      titaniumHex: 0x9ab0cc,
-      polymerHex: 0x263245,
-      secondaryHex: 0xd98a3b, // Rame dorato bobina
-      secondaryMetalness: 0.85,
-      secondaryRoughness: 0.24,
+      titaniumHex: 0x8096b3,
+      polymerHex: 0x202a3c,
+      secondaryHex: 0xc27a34,
+      secondaryMetalness: 0.86,
+      secondaryRoughness: 0.54,
+      secondaryClearcoat: 0.35,
       accentHex: 0x00ffa3,
     },
     mats,
@@ -232,34 +278,45 @@ export function buildZikSparkRig(
   const rig = createArticulatedSkeleton(
     {
       pelvisY: 0.24,
-      hipSpread: 0.095,
+      hipSpread: 0.096,
       legRadius: 0.04,
-      legLength: 0.24,
-      torsoHeight: 0.26,
-      torsoRadius: 0.105,
-      shoulderWidth: 0.185,
-      shoulderY: 0.22,
+      legLength: 0.26,
+      torsoHeight: 0.28,
+      torsoRadius: 0.106,
+      shoulderWidth: 0.19,
+      shoulderY: 0.24,
       armRadius: 0.034,
-      armLength: 0.25,
-      headY: 0.32,
-      pelvisRotX: 0.06,
-      torsoRotX: 0.1,
-      leftArmRotX: -0.25,
-      leftArmRotZ: -0.14,
-      rightArmRotX: -0.45,
-      rightArmRotZ: 0.08,
+      armLength: 0.27,
+      headY: 0.34,
+      tassetScale: 0.82,
+      pelvisRotY: 0.28,
+      torsoRotX: 0.14,
+      torsoRotY: -0.32,
+      headRotX: -0.08,
+      headRotY: 0.24,
+      leftArmRotX: -0.42,
+      leftArmRotZ: -0.22,
+      leftElbowRotX: -0.7,
+      rightArmRotX: -0.58,
+      rightArmRotZ: 0.14,
+      rightElbowRotX: -0.74,
+      leftLegRotX: -0.22,
+      leftLegRotZ: -0.05,
+      leftKneeRotX: 0.3,
+      rightLegRotX: 0.18,
+      rightLegRotZ: 0.06,
+      rightKneeRotX: 0.22,
     },
     m,
     geoms,
   );
 
-  // Spallacci leggeri da Quarterback
   const qbPadGeo = createBeveledPlate(
     [
-      [-0.14, 0.09],
-      [0.14, 0.09],
-      [0.11, -0.07],
-      [-0.11, -0.07],
+      [-0.145, 0.095],
+      [0.145, 0.095],
+      [0.112, -0.075],
+      [-0.112, -0.075],
     ],
     0.13,
     0.012,
@@ -267,125 +324,130 @@ export function buildZikSparkRig(
     geoms,
   );
   const qbPad = new THREE.Mesh(qbPadGeo, m.titanium);
-  qbPad.position.set(0, 0.16, 0.02);
+  qbPad.position.set(0, 0.18, 0.024);
   rig.torso.add(qbPad);
 
-  // Rig dorsale: zaino a doppia bobina dinamo + cavo di alimentazione
-  const packFrameGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.18, 0.1), geoms);
-  const packFrame = new THREE.Mesh(packFrameGeo, m.titanium);
-  rig.dorsalRig.add(packFrame);
+  attachLayeredPauldron(rig.leftArm, -1, 0.84, m.titanium, m.secondary, m.accent, geoms);
+  attachLayeredPauldron(rig.rightArm, 1, 0.9, m.secondary, m.titanium, m.teamNeon, geoms);
 
-  const coilPillarGeo = createLathePart(
+  rig.dorsalRig.add(
+    new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.18, 0.1), geoms), m.titanium),
+  );
+
+  const coilPillarGeo = createSplineLathePart(
     [
       [0.01, 0],
-      [0.038, 0.01],
+      [0.04, 0.01],
       [0.038, 0.16],
-      [0.01, 0.18],
+      [0.01, 0.185],
     ],
+    7,
     10,
     geoms,
   );
-  const coilRingGeo = trackGeo(new THREE.TorusGeometry(0.044, 0.01, 6, 12), geoms);
+  const coilRingGeo = trackGeo(new THREE.TorusGeometry(0.045, 0.01, 6, 12), geoms);
 
   for (const side of [-1, 1] as const) {
     const pillar = new THREE.Mesh(coilPillarGeo, m.secondary);
-    pillar.position.set(side * 0.065, 0.02, -0.04);
+    pillar.position.set(side * 0.068, 0.02, -0.04);
     rig.dorsalRig.add(pillar);
 
-    for (const ry of [0.06, 0.12]) {
+    for (const ry of [0.06, 0.125]) {
       const ring = new THREE.Mesh(coilRingGeo, m.accent);
       ring.rotation.x = Math.PI / 2;
-      ring.position.set(side * 0.065, ry, -0.04);
+      ring.position.set(side * 0.068, ry, -0.04);
       rig.dorsalRig.add(ring);
     }
   }
 
-  const powerTubeGeo = createTubePart(
-    [
-      new THREE.Vector3(0.07, -0.02, -0.04),
-      new THREE.Vector3(0.18, -0.04, 0.02),
-      new THREE.Vector3(0.2, -0.1, 0.1),
-    ],
-    0.014,
-    10,
-    6,
-    geoms,
+  rig.dorsalRig.add(
+    new THREE.Mesh(
+      createTubePart(
+        [
+          new THREE.Vector3(0.07, -0.02, -0.04),
+          new THREE.Vector3(0.19, -0.04, 0.02),
+          new THREE.Vector3(0.21, -0.1, 0.12),
+        ],
+        0.014,
+        10,
+        6,
+        geoms,
+      ),
+      m.accent,
+    ),
   );
-  rig.dorsalRig.add(new THREE.Mesh(powerTubeGeo, m.accent));
 
-  // Mag-Cannon asimmetrico sul braccio destro (`weaponOrRig`)
-  const barrelGeo = createLathePart(
+  const barrelGeo = createSplineLathePart(
     [
-      [0.02, 0],
-      [0.06, 0.04],
+      [0.022, -0.02],
+      [0.064, 0.04],
       [0.052, 0.24],
-      [0.075, 0.3],
-      [0.048, 0.34],
+      [0.078, 0.3],
+      [0.048, 0.36],
     ],
+    8,
     12,
     geoms,
   );
   const barrel = new THREE.Mesh(barrelGeo, m.chrome);
-  barrel.position.set(0.02, -0.22, 0.04);
+  barrel.position.set(0.02, 0.02, 0.02);
   barrel.rotation.x = Math.PI / 2;
   rig.weaponOrRig.add(barrel);
 
-  const cannonCoilGeo = trackGeo(new THREE.TorusGeometry(0.068, 0.013, 8, 16), geoms);
+  const cannonCoilGeo = trackGeo(new THREE.TorusGeometry(0.07, 0.013, 8, 16), geoms);
   const cannonCoils: THREE.Mesh[] = [];
-  for (const [idx, zPos] of [0.16, 0.25, 0.34].entries()) {
-    const c = new THREE.Mesh(cannonCoilGeo, idx === 2 ? m.teamNeon : m.accent);
-    c.position.set(0.02, -0.22, zPos);
+  for (const [idx, zPos] of [0.15, 0.24, 0.33].entries()) {
+    const c = new THREE.Mesh(cannonCoilGeo, idx === 2 ? m.blade : m.accent);
+    c.position.set(0.02, 0.02, zPos);
     rig.weaponOrRig.add(c);
     cannonCoils.push(c);
   }
 
-  // Testa Goblin con grandi occhiali multi-lente e orecchie lunghe
-  const skullGeo = createLathePart(
-    [
-      [0, -0.02],
-      [0.085, 0.01],
-      [0.095, 0.08],
-      [0.075, 0.15],
-      [0, 0.17],
-    ],
-    12,
+  buildSculptedHelm(
+    rig.head,
+    {
+      width: 0.088,
+      height: 0.175,
+      depth: 0.098,
+      shellMat: m.titanium,
+      browMat: m.secondary,
+      visorMat: m.polymer,
+    },
     geoms,
   );
-  const skull = new THREE.Mesh(skullGeo, m.titanium);
-  rig.head.add(skull);
 
   const goggleLargeGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.036, 0.042, 12), geoms);
   const goggleSmallGeo = trackGeo(new THREE.CylinderGeometry(0.025, 0.025, 0.042, 10), geoms);
   const gL = new THREE.Mesh(goggleLargeGeo, m.accent);
   gL.rotation.x = Math.PI / 2;
-  gL.position.set(-0.038, 0.09, 0.09);
-  const gR = new THREE.Mesh(goggleSmallGeo, m.teamNeon);
+  gL.position.set(-0.038, 0.092, 0.095);
+  const gR = new THREE.Mesh(goggleSmallGeo, m.visor);
   gR.rotation.x = Math.PI / 2;
-  gR.position.set(0.038, 0.095, 0.09);
+  gR.position.set(0.038, 0.098, 0.095);
   rig.head.add(gL, gR);
 
   const earGeo = createBeveledPlate(
     [
       [0, 0.02],
-      [0.14, 0.06],
-      [0.16, 0.03],
+      [0.15, 0.065],
+      [0.175, 0.028],
       [0, -0.02],
     ],
-    0.015,
-    0.005,
-    0.005,
+    0.014,
+    0.004,
+    0.004,
     geoms,
   );
   for (const side of [-1, 1] as const) {
     const ear = new THREE.Mesh(earGeo, m.secondary);
-    ear.position.set(side * 0.08, 0.09, -0.01);
+    ear.position.set(side * 0.082, 0.09, -0.01);
     ear.scale.x = side;
     rig.head.add(ear);
   }
 
   rig.ambientUpdaters.push((elapsed) => {
     cannonCoils.forEach((c, idx) => {
-      c.rotation.z = elapsed * (idx % 2 === 0 ? 3.0 : -3.0);
+      c.rotation.z = elapsed * (idx % 2 === 0 ? 3.2 : -3.2);
     });
   });
 
@@ -395,9 +457,8 @@ export function buildZikSparkRig(
 
 /**
  * 10. Mox "Trickster" Sprocket (`qb_mox_sprocket`)
- * Synth-Goblin Saboteur: argento-titanio + viola quantico,
- * cappuccio giullare con antenne sdoppiate + visore monocolo ciclopico,
- * drone Warp fluttuante alle spalle collegato da cavo e doppi emettitori di fase.
+ * Synth-Goblin Saboteur: postura furba ed elastica inclinata di lato,
+ * corna/antenne giullare segmentate, drone Warp orbitante e doppi emettitori di fase.
  */
 export function buildMoxTricksterRig(
   team: TeamId,
@@ -407,11 +468,13 @@ export function buildMoxTricksterRig(
   const m = createAthleteMaterials(
     team,
     {
-      titaniumHex: 0xa6b2cc,
-      polymerHex: 0x28273e,
-      secondaryHex: 0xa25bff, // Viola fase
-      secondaryMetalness: 0.65,
-      secondaryRoughness: 0.24,
+      titaniumHex: 0x8e9ab5,
+      polymerHex: 0x222038,
+      fabricHex: 0x351a4e,
+      secondaryHex: 0x8c4ce0,
+      secondaryMetalness: 0.62,
+      secondaryRoughness: 0.48,
+      secondaryClearcoat: 0.56,
       accentHex: 0xd07bff,
     },
     mats,
@@ -419,35 +482,47 @@ export function buildMoxTricksterRig(
 
   const rig = createArticulatedSkeleton(
     {
-      pelvisY: 0.25,
-      hipSpread: 0.09,
+      pelvisY: 0.24,
+      hipSpread: 0.092,
       legRadius: 0.038,
-      legLength: 0.25,
-      torsoHeight: 0.27,
-      torsoRadius: 0.098,
-      shoulderWidth: 0.175,
-      shoulderY: 0.23,
+      legLength: 0.26,
+      torsoHeight: 0.29,
+      torsoRadius: 0.1,
+      shoulderWidth: 0.18,
+      shoulderY: 0.25,
       armRadius: 0.032,
-      armLength: 0.26,
-      headY: 0.33,
-      pelvisRotX: 0.04,
-      torsoRotX: 0.14,
-      leftArmRotX: -0.35,
-      leftArmRotZ: -0.18,
-      rightArmRotX: -0.38,
-      rightArmRotZ: 0.16,
+      armLength: 0.28,
+      headY: 0.35,
+      tassetScale: 0.85,
+      pelvisRotY: -0.26,
+      torsoRotX: 0.18,
+      torsoRotY: 0.3,
+      torsoRotZ: -0.06,
+      headRotX: -0.1,
+      headRotY: -0.22,
+      leftArmRotX: -0.62,
+      leftArmRotZ: -0.32,
+      leftElbowRotX: -0.78,
+      rightArmRotX: -0.34,
+      rightArmRotZ: 0.26,
+      rightElbowRotX: -0.82,
+      leftLegRotX: -0.26,
+      leftLegRotZ: -0.05,
+      leftKneeRotX: 0.36,
+      rightLegRotX: 0.18,
+      rightLegRotZ: 0.06,
+      rightKneeRotX: 0.26,
     },
     m,
     geoms,
   );
 
-  // Giubbotto sabotatore con bandoliera diagonale
   const vestGeo = createBeveledPlate(
     [
-      [-0.11, 0.12],
-      [0.11, 0.12],
-      [0.08, -0.1],
-      [-0.08, -0.1],
+      [-0.115, 0.125],
+      [0.115, 0.125],
+      [0.084, -0.105],
+      [-0.084, -0.105],
     ],
     0.1,
     0.012,
@@ -455,26 +530,34 @@ export function buildMoxTricksterRig(
     geoms,
   );
   const vest = new THREE.Mesh(vestGeo, m.titanium);
-  vest.position.set(0, 0.14, 0.03);
+  vest.position.set(0, 0.16, 0.032);
   rig.torso.add(vest);
 
-  const bandolierGeo = trackGeo(new THREE.BoxGeometry(0.22, 0.032, 0.12), geoms);
-  const bandolier = new THREE.Mesh(bandolierGeo, m.secondary);
-  bandolier.position.set(0, 0.15, 0.03);
+  const bandolier = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.22, 0.032, 0.12), geoms),
+    m.secondary,
+  );
+  bandolier.position.set(0, 0.17, 0.032);
   bandolier.rotation.z = 0.52;
   rig.torso.add(bandolier);
 
-  // Rig dorsale: Drone Warp fluttuante con nucleo Icosahedron e 3 alette + cavo
+  attachLayeredPauldron(rig.leftArm, -1, 0.78, m.secondary, m.chrome, m.accent, geoms);
+  attachLayeredPauldron(rig.rightArm, 1, 0.78, m.secondary, m.chrome, m.accent, geoms);
+
   const droneGroup = new THREE.Group();
-  droneGroup.position.set(0.06, 0.16, -0.12);
+  droneGroup.position.set(0.08, 0.17, -0.14);
   rig.dorsalRig.add(droneGroup);
 
-  const droneCoreGeo = trackGeo(new THREE.IcosahedronGeometry(0.065, 0), geoms);
-  const droneCore = new THREE.Mesh(droneCoreGeo, m.teamNeon);
+  const droneCore = new THREE.Mesh(
+    trackGeo(new THREE.IcosahedronGeometry(0.065, 0), geoms),
+    m.blade,
+  );
   droneGroup.add(droneCore);
 
-  const droneRingGeo = trackGeo(new THREE.TorusGeometry(0.095, 0.014, 8, 18), geoms);
-  const droneRing = new THREE.Mesh(droneRingGeo, m.chrome);
+  const droneRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.098, 0.014, 8, 18), geoms),
+    m.chrome,
+  );
   droneRing.rotation.x = Math.PI / 3;
   droneGroup.add(droneRing);
 
@@ -482,7 +565,7 @@ export function buildMoxTricksterRig(
     [
       [-0.018, 0],
       [0.018, 0],
-      [0, 0.075],
+      [0, 0.078],
     ],
     0.014,
     0.004,
@@ -497,20 +580,23 @@ export function buildMoxTricksterRig(
     droneGroup.add(fin);
   }
 
-  const tetherGeo = createTubePart(
-    [
-      new THREE.Vector3(0, -0.04, 0.02),
-      new THREE.Vector3(0.04, 0.04, -0.06),
-      new THREE.Vector3(0.06, 0.12, -0.11),
-    ],
-    0.012,
-    8,
-    6,
-    geoms,
+  rig.dorsalRig.add(
+    new THREE.Mesh(
+      createTubePart(
+        [
+          new THREE.Vector3(0, -0.04, 0.02),
+          new THREE.Vector3(0.05, 0.04, -0.06),
+          new THREE.Vector3(0.08, 0.13, -0.12),
+        ],
+        0.012,
+        8,
+        6,
+        geoms,
+      ),
+      m.polymer,
+    ),
   );
-  rig.dorsalRig.add(new THREE.Mesh(tetherGeo, m.polymer));
 
-  // Doppi emettitori di fase ai polsi + prisma fluttuante sul braccio destro
   const emitterGeo = createBeveledPlate(
     [
       [-0.032, 0.04],
@@ -523,60 +609,66 @@ export function buildMoxTricksterRig(
     0.008,
     geoms,
   );
-  for (const arm of [rig.leftArm, rig.rightArm]) {
+  for (const elbow of [rig.leftElbow, rig.rightElbow]) {
     const em = new THREE.Mesh(emitterGeo, m.secondary);
-    em.position.set(0, -0.22, 0.08);
-    arm.add(em);
+    em.position.set(0, -0.11, 0.04);
+    elbow.add(em);
   }
 
-  const warpPrismGeo = trackGeo(new THREE.OctahedronGeometry(0.042, 0), geoms);
-  const warpPrism = new THREE.Mesh(warpPrismGeo, m.teamNeon);
-  warpPrism.position.set(0.02, -0.22, 0.22);
+  const warpPrism = new THREE.Mesh(
+    trackGeo(new THREE.OctahedronGeometry(0.045, 0), geoms),
+    m.blade,
+  );
+  warpPrism.position.set(0.02, -0.02, 0.16);
   rig.weaponOrRig.add(warpPrism);
 
-  // Testa con maschera ciclopica asimmetrica e doppie antenne giullare
-  const headGeo = createLathePart(
+  const headGeo = createSplineLathePart(
     [
-      [0, -0.02],
-      [0.082, 0.01],
-      [0.09, 0.08],
-      [0.068, 0.15],
-      [0, 0.17],
+      [0.005, -0.02],
+      [0.084, 0.01],
+      [0.092, 0.085],
+      [0.07, 0.155],
+      [0.004, 0.175],
     ],
-    12,
+    7,
+    10,
     geoms,
   );
-  const headMesh = new THREE.Mesh(headGeo, m.polymer);
-  rig.head.add(headMesh);
+  rig.head.add(new THREE.Mesh(headGeo, m.fabric));
 
-  const monocleGeo = trackGeo(new THREE.CylinderGeometry(0.038, 0.038, 0.038, 12), geoms);
-  const monocle = new THREE.Mesh(monocleGeo, m.teamNeon);
+  const monocle = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.039, 0.039, 0.038, 12), geoms),
+    m.visor,
+  );
   monocle.rotation.x = Math.PI / 2;
-  monocle.position.set(0.02, 0.095, 0.085);
+  monocle.position.set(0.022, 0.095, 0.086);
   rig.head.add(monocle);
 
-  const grinGeo = trackGeo(new THREE.BoxGeometry(0.1, 0.02, 0.03), geoms);
-  const grin = new THREE.Mesh(grinGeo, m.accent);
-  grin.position.set(0, 0.035, 0.082);
+  const grin = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.105, 0.02, 0.03), geoms),
+    m.accent,
+  );
+  grin.position.set(0, 0.035, 0.084);
   rig.head.add(grin);
 
   for (const side of [-1, 1] as const) {
-    const jesterHornGeo = createTubePart(
+    attachSegmentedHorn(
+      rig.head,
       [
-        new THREE.Vector3(side * 0.05, 0.13, 0),
-        new THREE.Vector3(side * 0.12, 0.21, -0.04),
-        new THREE.Vector3(side * 0.17, 0.16, -0.11),
+        new THREE.Vector3(side * 0.05, 0.135, 0),
+        new THREE.Vector3(side * 0.125, 0.22, -0.04),
+        new THREE.Vector3(side * 0.18, 0.165, -0.12),
       ],
-      0.018,
-      10,
-      6,
+      0.024,
+      5,
+      m.secondary,
+      m.accent,
       geoms,
     );
-    rig.head.add(new THREE.Mesh(jesterHornGeo, m.secondary));
   }
 
   rig.ambientUpdaters.push((elapsed) => {
-    droneGroup.position.y = 0.16 + Math.sin(elapsed * 3.8) * 0.035;
+    droneGroup.position.y = 0.17 + Math.sin(elapsed * 3.8) * 0.038;
     droneCore.rotation.y = elapsed * 2.8;
     droneRing.rotation.z = -elapsed * 2.2;
     warpPrism.rotation.y = elapsed * 4.2;

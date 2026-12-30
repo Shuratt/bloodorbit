@@ -2,10 +2,13 @@ import * as THREE from 'three';
 import type { TeamId } from '../../types/game';
 import {
   type ArticulatedRig,
+  attachLayeredPauldron,
+  attachSegmentedHorn,
+  buildSculptedHelm,
   createArticulatedSkeleton,
   createAthleteMaterials,
   createBeveledPlate,
-  createLathePart,
+  createSplineLathePart,
   createTubePart,
   enableRigShadows,
   trackGeo,
@@ -13,8 +16,8 @@ import {
 
 /**
  * 1. Krag "Piston" Ironjaw (`enforcer_krag_piston`)
- * Cyber-Orc Enforcer: bronzo industriale + titanio spazzolato,
- * spallacci idraulici a pistoni attivi, guanti pneumatici e maschera/zanne cibernetiche.
+ * Cyber-Orc Enforcer: postura da pugile corazzato, busto a V massiccio con pistoni dorsali,
+ * guanti pneumatici oversize, zanne cromate e visore incassato ad alta intensità.
  */
 export function buildKragPistonRig(
   team: TeamId,
@@ -24,11 +27,12 @@ export function buildKragPistonRig(
   const m = createAthleteMaterials(
     team,
     {
-      titaniumHex: 0x8da1bd,
-      polymerHex: 0x263143,
-      secondaryHex: 0xc97b42, // Bronzo industriale
-      secondaryMetalness: 0.84,
-      secondaryRoughness: 0.25,
+      titaniumHex: 0x7a8fa8,
+      polymerHex: 0x222c3c,
+      secondaryHex: 0xb86f3b,
+      secondaryMetalness: 0.86,
+      secondaryRoughness: 0.56,
+      secondaryClearcoat: 0.36,
       accentHex: 0xff7a29,
     },
     mats,
@@ -36,193 +40,210 @@ export function buildKragPistonRig(
 
   const rig = createArticulatedSkeleton(
     {
-      pelvisY: 0.34,
-      hipSpread: 0.145,
+      pelvisY: 0.33,
+      hipSpread: 0.148,
       legRadius: 0.068,
-      legLength: 0.34,
-      torsoHeight: 0.34,
-      torsoRadius: 0.165,
-      shoulderWidth: 0.26,
-      shoulderY: 0.28,
+      legLength: 0.36,
+      torsoHeight: 0.36,
+      torsoRadius: 0.168,
+      shoulderWidth: 0.27,
+      shoulderY: 0.3,
       armRadius: 0.056,
-      armLength: 0.31,
-      headY: 0.39,
-      torsoRotX: 0.08,
-      leftArmRotX: -0.25,
-      leftArmRotZ: -0.18,
-      rightArmRotX: -0.32,
-      rightArmRotZ: 0.18,
+      armLength: 0.34,
+      headY: 0.4,
+      tassetScale: 1.22,
+      pelvisRotY: -0.22,
+      torsoRotX: 0.16,
+      torsoRotY: 0.26,
+      headRotX: -0.1,
+      headRotY: -0.14,
+      leftArmRotX: -0.58,
+      leftArmRotZ: -0.24,
+      leftElbowRotX: -0.92,
+      rightArmRotX: -0.34,
+      rightArmRotZ: 0.26,
+      rightElbowRotX: -0.78,
+      leftLegRotX: -0.26,
+      leftLegRotZ: -0.06,
+      leftKneeRotX: 0.34,
+      rightLegRotX: 0.16,
+      rightLegRotZ: 0.08,
+      rightKneeRotX: 0.24,
     },
     m,
     geoms,
   );
 
-  // Piastra pettorale smussata a V con manometro centrale
   const chestPlateGeo = createBeveledPlate(
     [
-      [-0.2, 0.15],
-      [0.2, 0.15],
-      [0.15, -0.13],
-      [0, -0.17],
-      [-0.15, -0.13],
+      [-0.21, 0.16],
+      [0.21, 0.16],
+      [0.16, -0.11],
+      [0, -0.165],
+      [-0.16, -0.11],
     ],
-    0.16,
-    0.018,
-    0.018,
+    0.15,
+    0.016,
+    0.016,
     geoms,
   );
   const chestPlate = new THREE.Mesh(chestPlateGeo, m.titanium);
-  chestPlate.position.set(0, 0.19, 0.07);
+  chestPlate.position.set(0, 0.22, 0.075);
   rig.torso.add(chestPlate);
 
-  const coreCollarGeo = trackGeo(new THREE.TorusGeometry(0.065, 0.016, 8, 16), geoms);
-  const coreCollar = new THREE.Mesh(coreCollarGeo, m.secondary);
-  coreCollar.position.set(0, 0.21, 0.17);
-  rig.torso.add(coreCollar);
+  const chestRibGeo = createBeveledPlate(
+    [
+      [-0.16, 0.06],
+      [0.16, 0.06],
+      [0.11, -0.035],
+      [-0.11, -0.035],
+    ],
+    0.055,
+    0.01,
+    0.01,
+    geoms,
+  );
+  const chestRib = new THREE.Mesh(chestRibGeo, m.secondary);
+  chestRib.position.set(0, 0.28, 0.155);
+  rig.torso.add(chestRib);
 
-  const coreGemGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.03, 12), geoms);
+  const coreHousingGeo = trackGeo(new THREE.TorusGeometry(0.062, 0.018, 8, 12), geoms);
+  const coreHousing = new THREE.Mesh(coreHousingGeo, m.chrome);
+  coreHousing.position.set(0, 0.21, 0.168);
+  rig.torso.add(coreHousing);
+
+  const coreGemGeo = trackGeo(new THREE.CylinderGeometry(0.044, 0.044, 0.025, 10), geoms);
   const coreGem = new THREE.Mesh(coreGemGeo, m.teamNeon);
   coreGem.rotation.x = Math.PI / 2;
-  coreGem.position.set(0, 0.21, 0.17);
+  coreGem.position.set(0, 0.21, 0.168);
   rig.torso.add(coreGem);
 
-  // Spallacci corazzati in bronzo
-  const pauldronGeo = createBeveledPlate(
-    [
-      [-0.11, 0.08],
-      [0.11, 0.08],
-      [0.13, -0.06],
-      [-0.13, -0.06],
-    ],
-    0.14,
-    0.016,
-    0.016,
-    geoms,
-  );
-  for (const [side, arm] of [
-    [-1, rig.leftArm],
-    [1, rig.rightArm],
+  for (const [side, arm, elbow] of [
+    [-1, rig.leftArm, rig.leftElbow],
+    [1, rig.rightArm, rig.rightElbow],
   ] as const) {
-    const p = new THREE.Mesh(pauldronGeo, m.secondary);
-    p.position.set(side * 0.03, 0.04, 0);
-    p.rotation.z = side * -0.25;
-    arm.add(p);
+    attachLayeredPauldron(arm, side, 1.32, m.secondary, m.titanium, m.chrome, geoms);
 
-    // Guanto pneumatico oversize su avambraccio
     const gauntletGeo = createBeveledPlate(
       [
-        [-0.075, 0.09],
-        [0.075, 0.09],
-        [0.065, -0.08],
-        [-0.065, -0.08],
+        [-0.062, 0.09],
+        [0.062, 0.09],
+        [0.086, 0.036],
+        [0.074, -0.066],
+        [0.044, -0.09],
+        [-0.044, -0.09],
+        [-0.074, -0.066],
+        [-0.086, 0.036],
       ],
-      0.13,
-      0.014,
-      0.014,
+      0.118,
+      0.012,
+      0.012,
       geoms,
     );
-    const gauntlet = new THREE.Mesh(gauntletGeo, m.titanium);
-    gauntlet.position.set(0, -0.24, 0.04);
-    arm.add(gauntlet);
+    const gauntlet = new THREE.Mesh(gauntletGeo, m.secondary);
+    gauntlet.position.set(0, -0.145, 0.028);
+    elbow.add(gauntlet);
 
-    const knuckleBarGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.03, 0.04), geoms);
-    const knuckleBar = new THREE.Mesh(knuckleBarGeo, m.teamNeon);
-    knuckleBar.position.set(0, -0.28, 0.11);
-    arm.add(knuckleBar);
+    const knuckleGeo = trackGeo(new THREE.BoxGeometry(0.118, 0.028, 0.036), geoms);
+    const knuckle = new THREE.Mesh(knuckleGeo, m.blade);
+    knuckle.position.set(0, -0.19, 0.105);
+    elbow.add(knuckle);
   }
 
-  // Rig dorsale: doppi pistoni idraulici + tubi flessibili
-  const cylinderBaseGeo = createLathePart(
+  const housingGeo = createSplineLathePart(
     [
-      [0.01, 0],
-      [0.055, 0],
-      [0.055, 0.22],
-      [0.038, 0.24],
-      [0.01, 0.24],
+      [0.008, 0],
+      [0.058, 0.01],
+      [0.056, 0.2],
+      [0.042, 0.24],
+      [0.008, 0.25],
     ],
-    12,
+    7,
+    10,
     geoms,
   );
-  const rodGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.22, 10), geoms);
+  const rodGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.22, 8), geoms);
   const pistons: THREE.Mesh[] = [];
 
   for (const side of [-1, 1] as const) {
-    const housing = new THREE.Mesh(cylinderBaseGeo, m.secondary);
-    housing.position.set(side * 0.12, -0.04, -0.05);
-    housing.rotation.z = side * -0.14;
+    const housing = new THREE.Mesh(housingGeo, m.secondary);
+    housing.position.set(side * 0.125, -0.04, -0.055);
+    housing.rotation.z = side * -0.15;
     rig.dorsalRig.add(housing);
 
     const rod = new THREE.Mesh(rodGeo, m.accent);
-    rod.position.set(side * 0.15, 0.2, -0.05);
-    rod.rotation.z = side * -0.14;
+    rod.position.set(side * 0.16, 0.19, -0.055);
+    rod.rotation.z = side * -0.15;
     rig.dorsalRig.add(rod);
     pistons.push(rod);
 
     const hoseGeo = createTubePart(
       [
-        new THREE.Vector3(side * 0.12, 0.1, -0.06),
-        new THREE.Vector3(side * 0.22, 0.14, -0.02),
-        new THREE.Vector3(side * 0.24, 0.02, 0.05),
+        new THREE.Vector3(side * 0.125, 0.12, -0.06),
+        new THREE.Vector3(side * 0.23, 0.15, -0.01),
+        new THREE.Vector3(side * 0.25, 0.01, 0.07),
       ],
       0.018,
       10,
       6,
       geoms,
     );
-    const hose = new THREE.Mesh(hoseGeo, m.polymer);
-    rig.dorsalRig.add(hose);
+    rig.dorsalRig.add(new THREE.Mesh(hoseGeo, m.polymer));
   }
 
-  // Testa Orc con maschera mascella/zanne e visore a fessura
-  const helmDomeGeo = createLathePart(
-    [
-      [0, -0.02],
-      [0.115, 0.0],
-      [0.125, 0.09],
-      [0.09, 0.18],
-      [0, 0.2],
-    ],
-    14,
+  buildSculptedHelm(
+    rig.head,
+    {
+      width: 0.115,
+      height: 0.195,
+      depth: 0.125,
+      shellMat: m.titanium,
+      browMat: m.secondary,
+      visorMat: m.visor,
+    },
     geoms,
   );
-  const helmDome = new THREE.Mesh(helmDomeGeo, m.titanium);
-  rig.head.add(helmDome);
 
   const jawGeo = createBeveledPlate(
     [
-      [-0.09, 0.04],
-      [0.09, 0.04],
-      [0.075, -0.04],
-      [-0.075, -0.04],
+      [-0.095, 0.042],
+      [0.095, 0.042],
+      [0.078, -0.044],
+      [-0.078, -0.044],
     ],
-    0.09,
+    0.095,
     0.012,
     0.012,
     geoms,
   );
   const jaw = new THREE.Mesh(jawGeo, m.secondary);
-  jaw.position.set(0, 0.01, 0.09);
+  jaw.position.set(0, 0.015, 0.088);
   rig.head.add(jaw);
 
-  const visorGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.034, 0.05), geoms);
-  const visor = new THREE.Mesh(visorGeo, m.teamNeon);
-  visor.position.set(0, 0.095, 0.11);
-  rig.head.add(visor);
-
-  const tuskGeo = trackGeo(new THREE.ConeGeometry(0.022, 0.09, 8), geoms);
+  const tuskGeo = createSplineLathePart(
+    [
+      [0.022, 0],
+      [0.018, 0.04],
+      [0.01, 0.08],
+      [0.002, 0.105],
+    ],
+    6,
+    8,
+    geoms,
+  );
   for (const side of [-1, 1] as const) {
     const tusk = new THREE.Mesh(tuskGeo, m.chrome);
-    tusk.position.set(side * 0.065, 0.05, 0.13);
-    tusk.rotation.x = 0.35;
-    tusk.rotation.z = side * -0.22;
+    tusk.position.set(side * 0.068, 0.032, 0.125);
+    tusk.rotation.x = 0.36;
+    tusk.rotation.z = side * -0.24;
     rig.head.add(tusk);
   }
 
   rig.ambientUpdaters.push((elapsed, isMoving) => {
-    const speed = isMoving ? 10 : 3.4;
-    const amp = isMoving ? 0.045 : 0.025;
-    pistons[0]!.position.y = 0.2 + Math.sin(elapsed * speed) * amp;
-    pistons[1]!.position.y = 0.2 + Math.sin(elapsed * speed + Math.PI) * amp;
+    const speed = isMoving ? 10 : 3.2;
+    const amp = isMoving ? 0.045 : 0.026;
+    pistons[0]!.position.y = 0.19 + Math.sin(elapsed * speed) * amp;
+    pistons[1]!.position.y = 0.19 + Math.sin(elapsed * speed + Math.PI) * amp;
   });
 
   enableRigShadows(rig.pelvis);
@@ -231,8 +252,8 @@ export function buildKragPistonRig(
 
 /**
  * 2. Vexx "Bulldozer" Gore (`enforcer_vexx_gore`)
- * Juggernaut / Bruiser: cromo pesante + piastre rame reattivo,
- * prua pettorale a V, spina dorsale spinata reattiva, corna taurine e maglio sismico.
+ * Juggernaut / Bruiser: stance pesante ad ariete, corna taurine segmentate,
+ * scudo-ariete sinistro e colossale Maglio Sismico runico sulla mano destra.
  */
 export function buildVexxBulldozerRig(
   team: TeamId,
@@ -242,11 +263,12 @@ export function buildVexxBulldozerRig(
   const m = createAthleteMaterials(
     team,
     {
-      titaniumHex: 0x9aa4bd,
-      polymerHex: 0x232a3b,
-      secondaryHex: 0xd96b43, // Rame reattivo
-      secondaryMetalness: 0.85,
-      secondaryRoughness: 0.22,
+      titaniumHex: 0x8792a8,
+      polymerHex: 0x1e2536,
+      secondaryHex: 0xc25d38,
+      secondaryMetalness: 0.86,
+      secondaryRoughness: 0.52,
+      secondaryClearcoat: 0.4,
       accentHex: 0xff3b5c,
     },
     mats,
@@ -254,168 +276,215 @@ export function buildVexxBulldozerRig(
 
   const rig = createArticulatedSkeleton(
     {
-      pelvisY: 0.36,
-      hipSpread: 0.165,
+      pelvisY: 0.34,
+      hipSpread: 0.168,
       legRadius: 0.074,
-      legLength: 0.36,
-      torsoHeight: 0.38,
-      torsoRadius: 0.185,
-      shoulderWidth: 0.3,
-      shoulderY: 0.31,
+      legLength: 0.38,
+      torsoHeight: 0.4,
+      torsoRadius: 0.188,
+      shoulderWidth: 0.305,
+      shoulderY: 0.33,
       armRadius: 0.06,
-      armLength: 0.34,
-      headY: 0.43,
-      torsoRotX: 0.06,
-      leftArmRotX: -0.22,
-      leftArmRotZ: -0.2,
-      rightArmRotX: -0.35,
-      rightArmRotZ: 0.16,
+      armLength: 0.36,
+      headY: 0.44,
+      tassetScale: 1.35,
+      pelvisRotY: 0.18,
+      torsoRotX: 0.13,
+      torsoRotY: -0.22,
+      headRotX: -0.08,
+      headRotY: 0.16,
+      leftArmRotX: -0.46,
+      leftArmRotZ: -0.22,
+      leftElbowRotX: -0.58,
+      rightArmRotX: -0.28,
+      rightArmRotZ: 0.32,
+      rightElbowRotX: -0.62,
+      leftLegRotX: -0.24,
+      leftLegRotZ: -0.08,
+      leftKneeRotX: 0.32,
+      rightLegRotX: 0.18,
+      rightLegRotZ: 0.09,
+      rightKneeRotX: 0.24,
     },
     m,
     geoms,
   );
 
-  // Prua pettorale Bulldozer inclinata
   const plowGeo = createBeveledPlate(
     [
-      [-0.24, 0.18],
-      [0.24, 0.18],
-      [0.18, -0.15],
+      [-0.25, 0.19],
+      [0.25, 0.19],
+      [0.19, -0.13],
       [0, -0.21],
-      [-0.18, -0.15],
+      [-0.19, -0.13],
     ],
-    0.18,
-    0.02,
-    0.02,
+    0.17,
+    0.018,
+    0.018,
     geoms,
   );
   const plow = new THREE.Mesh(plowGeo, m.chrome);
-  plow.position.set(0, 0.21, 0.09);
-  plow.rotation.x = -0.1;
+  plow.position.set(0, 0.23, 0.088);
+  plow.rotation.x = -0.08;
   rig.torso.add(plow);
 
-  // Alette reattive sul petto
   const finGeo = createBeveledPlate(
     [
-      [0, 0.07],
-      [0.11, 0.04],
-      [0.09, -0.06],
+      [0, 0.075],
+      [0.115, 0.04],
+      [0.092, -0.06],
       [0, -0.04],
     ],
-    0.03,
+    0.032,
     0.008,
     0.008,
     geoms,
   );
   for (const side of [-1, 1] as const) {
     const fin = new THREE.Mesh(finGeo, m.secondary);
-    fin.position.set(side * 0.15, 0.23, 0.17);
+    fin.position.set(side * 0.155, 0.25, 0.175);
     fin.rotation.y = side * -0.45;
     rig.torso.add(fin);
+
+    attachLayeredPauldron(
+      side < 0 ? rig.leftArm : rig.rightArm,
+      side,
+      1.44,
+      m.chrome,
+      m.secondary,
+      m.teamNeon,
+      geoms,
+    );
   }
 
-  // Spina dorsale spinata + nucleo condensatore sismico
   const spikeGeo = createBeveledPlate(
     [
-      [-0.035, 0],
-      [0.035, 0],
-      [0, 0.13],
+      [-0.036, 0],
+      [0.036, 0],
+      [0, 0.145],
     ],
-    0.04,
+    0.038,
     0.008,
     0.008,
     geoms,
   );
   for (let i = 0; i < 4; i++) {
     const spike = new THREE.Mesh(spikeGeo, m.secondary);
-    spike.position.set(0, 0.18 - i * 0.09, -0.06 - i * 0.01);
-    spike.rotation.x = -0.9 - i * 0.12;
+    spike.position.set(0, 0.2 - i * 0.095, -0.065 - i * 0.012);
+    spike.rotation.x = -0.88 - i * 0.12;
     rig.dorsalRig.add(spike);
   }
 
-  const seismicCoreGeo = trackGeo(new THREE.OctahedronGeometry(0.08, 0), geoms);
-  const seismicCore = new THREE.Mesh(seismicCoreGeo, m.teamNeon);
-  seismicCore.position.set(0, 0.02, -0.12);
+  const seismicCore = new THREE.Mesh(
+    trackGeo(new THREE.OctahedronGeometry(0.085, 0), geoms),
+    m.teamNeon,
+  );
+  seismicCore.position.set(0, 0.02, -0.14);
   rig.dorsalRig.add(seismicCore);
 
-  // Maglio Sismico sulla mano destra (`weaponOrRig`)
-  const shaftGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.028, 0.56, 10), geoms);
+  const shaftGeo = createSplineLathePart(
+    [
+      [0.018, -0.14],
+      [0.026, 0.05],
+      [0.022, 0.28],
+      [0.032, 0.42],
+    ],
+    7,
+    8,
+    geoms,
+  );
   const shaft = new THREE.Mesh(shaftGeo, m.chrome);
-  shaft.position.set(0, -0.28, 0.18);
-  shaft.rotation.x = Math.PI / 2 - 0.25;
+  shaft.position.set(0, 0, 0.05);
+  shaft.rotation.x = Math.PI / 2 - 0.18;
   rig.weaponOrRig.add(shaft);
 
-  const hammerHeadGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.24, 8), geoms);
+  const hammerHeadGeo = createBeveledPlate(
+    [
+      [-0.105, 0.102],
+      [0.105, 0.102],
+      [0.168, 0.042],
+      [0.168, -0.042],
+      [0.105, -0.102],
+      [-0.105, -0.102],
+      [-0.168, -0.042],
+      [-0.168, 0.042],
+    ],
+    0.145,
+    0.015,
+    0.015,
+    geoms,
+  );
   const hammerHead = new THREE.Mesh(hammerHeadGeo, m.secondary);
-  hammerHead.position.set(0, -0.19, 0.44);
-  hammerHead.rotation.z = Math.PI / 2;
+  hammerHead.position.set(0, 0.08, 0.44);
+  hammerHead.rotation.x = -0.18;
   rig.weaponOrRig.add(hammerHead);
 
-  const shockRingGeo = trackGeo(new THREE.TorusGeometry(0.115, 0.016, 8, 16), geoms);
-  const shockRing = new THREE.Mesh(shockRingGeo, m.teamNeon);
-  shockRing.position.set(0, -0.19, 0.44);
+  const shockRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.115, 0.017, 8, 16), geoms),
+    m.blade,
+  );
+  shockRing.position.set(0, 0.08, 0.44);
   shockRing.rotation.y = Math.PI / 2;
   rig.weaponOrRig.add(shockRing);
 
-  // Scudo ariete sul braccio sinistro
   const bucklerGeo = createBeveledPlate(
     [
-      [-0.1, 0.14],
-      [0.1, 0.14],
-      [0.13, 0],
-      [0, -0.16],
-      [-0.13, 0],
+      [-0.11, 0.15],
+      [0.11, 0.15],
+      [0.14, 0],
+      [0, -0.18],
+      [-0.14, 0],
     ],
-    0.05,
+    0.052,
     0.014,
     0.014,
     geoms,
   );
   const buckler = new THREE.Mesh(bucklerGeo, m.titanium);
-  buckler.position.set(-0.07, -0.2, 0.08);
-  buckler.rotation.y = -0.65;
-  rig.leftArm.add(buckler);
+  buckler.position.set(-0.075, -0.08, 0.085);
+  buckler.rotation.y = -0.62;
+  rig.leftElbow.add(buckler);
 
-  // Testa da assedio con grandi corna taurine ricurve
-  const domeGeo = createLathePart(
-    [
-      [0, -0.02],
-      [0.11, 0],
-      [0.125, 0.09],
-      [0.095, 0.18],
-      [0, 0.2],
-    ],
-    14,
+  const bucklerCore = new THREE.Mesh(
+    trackGeo(new THREE.OctahedronGeometry(0.045, 0), geoms),
+    m.teamNeon,
+  );
+  bucklerCore.position.set(-0.098, -0.08, 0.115);
+  rig.leftElbow.add(bucklerCore);
+
+  buildSculptedHelm(
+    rig.head,
+    {
+      width: 0.118,
+      height: 0.2,
+      depth: 0.128,
+      shellMat: m.chrome,
+      browMat: m.secondary,
+      visorMat: m.visor,
+    },
     geoms,
   );
-  const dome = new THREE.Mesh(domeGeo, m.chrome);
-  rig.head.add(dome);
-
-  const cyclopsGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.04, 12), geoms);
-  const cyclops = new THREE.Mesh(cyclopsGeo, m.teamNeon);
-  cyclops.rotation.x = Math.PI / 2;
-  cyclops.position.set(0, 0.1, 0.12);
-  rig.head.add(cyclops);
 
   for (const side of [-1, 1] as const) {
-    const hornGeo = createTubePart(
+    attachSegmentedHorn(
+      rig.head,
       [
-        new THREE.Vector3(side * 0.09, 0.12, 0.02),
-        new THREE.Vector3(side * 0.2, 0.17, 0.06),
-        new THREE.Vector3(side * 0.23, 0.26, 0.13),
+        new THREE.Vector3(side * 0.095, 0.13, 0.02),
+        new THREE.Vector3(side * 0.21, 0.19, 0.06),
+        new THREE.Vector3(side * 0.23, 0.29, 0.13),
       ],
-      0.024,
-      10,
-      8,
+      0.032,
+      5,
+      m.secondary,
+      m.chrome,
       geoms,
     );
-    const horn = new THREE.Mesh(hornGeo, m.secondary);
-    rig.head.add(horn);
   }
 
   rig.ambientUpdaters.push((elapsed) => {
     seismicCore.rotation.y = elapsed * 2.1;
     seismicCore.rotation.x = elapsed * 1.3;
+    shockRing.rotation.x = elapsed * 1.5;
   });
 
   enableRigShadows(rig.pelvis);
@@ -424,8 +493,8 @@ export function buildVexxBulldozerRig(
 
 /**
  * 3. Bram "Anvil" Thorek (`warden_bram_anvil`)
- * Chrome-Dwarf Warden: cromo lucido + oro forgiato,
- * baricentro bassissimo, barba geometrica corazzata, scudo torre esagonale e arpione gravitazionale.
+ * Chrome-Dwarf Warden: postura incrollabile con scudo-torre runico in avanti,
+ * barba forgiata a piastre sovrapposte e arpione gravitazionale tri-artiglio.
  */
 export function buildBramAnvilRig(
   team: TeamId,
@@ -435,11 +504,12 @@ export function buildBramAnvilRig(
   const m = createAthleteMaterials(
     team,
     {
-      titaniumHex: 0xb7c8df,
-      polymerHex: 0x26344a,
-      secondaryHex: 0xe6b447, // Oro forgiato
+      titaniumHex: 0x9aaec7,
+      polymerHex: 0x222e42,
+      secondaryHex: 0xd19f3e,
       secondaryMetalness: 0.88,
-      secondaryRoughness: 0.2,
+      secondaryRoughness: 0.5,
+      secondaryClearcoat: 0.42,
       accentHex: 0xffb82e,
     },
     mats,
@@ -447,146 +517,185 @@ export function buildBramAnvilRig(
 
   const rig = createArticulatedSkeleton(
     {
-      pelvisY: 0.26,
-      hipSpread: 0.145,
+      pelvisY: 0.25,
+      hipSpread: 0.15,
       legRadius: 0.066,
-      legLength: 0.26,
-      torsoHeight: 0.3,
-      torsoRadius: 0.175,
-      shoulderWidth: 0.255,
-      shoulderY: 0.24,
+      legLength: 0.28,
+      torsoHeight: 0.32,
+      torsoRadius: 0.178,
+      shoulderWidth: 0.26,
+      shoulderY: 0.26,
       armRadius: 0.052,
-      armLength: 0.27,
-      headY: 0.33,
-      leftArmRotX: -0.35,
-      leftArmRotZ: -0.1,
-      rightArmRotX: -0.3,
-      rightArmRotZ: 0.14,
+      armLength: 0.29,
+      headY: 0.34,
+      tassetScale: 1.18,
+      pelvisRotY: -0.26,
+      torsoRotX: 0.08,
+      torsoRotY: 0.28,
+      headRotX: -0.04,
+      headRotY: -0.18,
+      leftArmRotX: -0.52,
+      leftArmRotZ: -0.12,
+      leftElbowRotX: -0.78,
+      rightArmRotX: -0.22,
+      rightArmRotZ: 0.22,
+      rightElbowRotX: -0.7,
+      leftLegRotX: -0.2,
+      leftLegRotZ: -0.06,
+      leftKneeRotX: 0.28,
+      rightLegRotX: 0.14,
+      rightLegRotZ: 0.07,
+      rightKneeRotX: 0.2,
     },
     m,
     geoms,
   );
 
-  // Corazza esagonale da bastione
   const bastionGeo = createBeveledPlate(
     [
-      [-0.18, 0.13],
-      [0.18, 0.13],
-      [0.21, 0],
-      [0.14, -0.14],
-      [-0.14, -0.14],
-      [-0.21, 0],
+      [-0.19, 0.14],
+      [0.19, 0.14],
+      [0.215, 0],
+      [0.145, -0.14],
+      [-0.145, -0.14],
+      [-0.215, 0],
     ],
-    0.18,
-    0.018,
-    0.018,
+    0.165,
+    0.016,
+    0.016,
     geoms,
   );
   const bastion = new THREE.Mesh(bastionGeo, m.chrome);
-  bastion.position.set(0, 0.16, 0.06);
+  bastion.position.set(0, 0.18, 0.065);
   rig.torso.add(bastion);
 
-  // Scudo Torre esagonale sul braccio sinistro
+  for (const [side, arm] of [
+    [-1, rig.leftArm],
+    [1, rig.rightArm],
+  ] as const) {
+    attachLayeredPauldron(arm, side, 1.24, m.chrome, m.secondary, m.teamNeon, geoms);
+  }
+
   const shieldFrameGeo = createBeveledPlate(
     [
-      [-0.15, 0.24],
-      [0.15, 0.24],
-      [0.19, 0.04],
-      [0.12, -0.24],
-      [-0.12, -0.24],
-      [-0.19, 0.04],
+      [-0.16, 0.25],
+      [0.16, 0.25],
+      [0.2, 0.04],
+      [0.125, -0.25],
+      [-0.125, -0.25],
+      [-0.2, 0.04],
     ],
-    0.055,
-    0.015,
-    0.015,
+    0.052,
+    0.014,
+    0.014,
     geoms,
   );
   const shieldGroup = new THREE.Group();
-  shieldGroup.position.set(-0.08, -0.14, 0.12);
-  shieldGroup.rotation.y = -0.5;
+  shieldGroup.position.set(-0.08, 0.02, 0.11);
+  shieldGroup.rotation.y = -0.32;
+  shieldGroup.rotation.x = 0.52;
 
   const shieldFrame = new THREE.Mesh(shieldFrameGeo, m.chrome);
-  const shieldTrimGeo = createBeveledPlate(
+  const shieldRimGeo = createBeveledPlate(
     [
-      [-0.08, 0.14],
-      [0.08, 0.14],
-      [0.1, 0],
-      [0.06, -0.14],
-      [-0.06, -0.14],
-      [-0.1, 0],
+      [-0.12, 0.2],
+      [0.12, 0.2],
+      [0.15, 0.04],
+      [0.095, -0.2],
+      [-0.095, -0.2],
+      [-0.15, 0.04],
     ],
-    0.025,
-    0.008,
-    0.008,
+    0.03,
+    0.009,
+    0.009,
     geoms,
   );
-  const shieldCore = new THREE.Mesh(shieldTrimGeo, m.teamNeon);
-  shieldCore.position.z = 0.04;
-  shieldGroup.add(shieldFrame, shieldCore);
-  rig.leftArm.add(shieldGroup);
+  const shieldRim = new THREE.Mesh(shieldRimGeo, m.secondary);
+  shieldRim.position.z = 0.022;
 
-  // Arpione Gravitazionale sul braccio destro (`weaponOrRig`)
-  const barrelGeo = createLathePart(
+  const shieldCoreGeo = createBeveledPlate(
     [
-      [0.02, 0],
-      [0.055, 0.04],
-      [0.045, 0.26],
-      [0.068, 0.3],
-      [0.02, 0.32],
+      [-0.068, 0.135],
+      [0.068, 0.135],
+      [0.088, 0],
+      [0.052, -0.135],
+      [-0.052, -0.135],
+      [-0.088, 0],
     ],
+    0.022,
+    0.006,
+    0.006,
+    geoms,
+  );
+  const shieldCore = new THREE.Mesh(shieldCoreGeo, m.blade);
+  shieldCore.position.z = 0.045;
+  shieldGroup.add(shieldFrame, shieldRim, shieldCore);
+  rig.leftElbow.add(shieldGroup);
+
+  const barrelGeo = createSplineLathePart(
+    [
+      [0.018, -0.02],
+      [0.058, 0.04],
+      [0.046, 0.24],
+      [0.072, 0.3],
+      [0.022, 0.34],
+    ],
+    8,
     10,
     geoms,
   );
   const barrel = new THREE.Mesh(barrelGeo, m.secondary);
-  barrel.position.set(0.02, -0.22, 0.04);
-  barrel.rotation.x = Math.PI / 2 - 0.15;
+  barrel.position.set(0.02, 0.02, 0.02);
+  barrel.rotation.x = Math.PI / 2 - 0.1;
   rig.weaponOrRig.add(barrel);
 
-  const clawGeo = trackGeo(new THREE.ConeGeometry(0.02, 0.11, 5), geoms);
+  const clawGeo = trackGeo(new THREE.ConeGeometry(0.02, 0.12, 5), geoms);
   for (let i = 0; i < 3; i++) {
     const angle = (i / 3) * Math.PI * 2;
-    const claw = new THREE.Mesh(clawGeo, m.teamNeon);
+    const claw = new THREE.Mesh(clawGeo, m.blade);
     claw.position.set(
-      0.02 + Math.cos(angle) * 0.048,
-      -0.27 + Math.sin(angle) * 0.048,
+      0.02 + Math.cos(angle) * 0.05,
+      0.05 + Math.sin(angle) * 0.05,
       0.34,
     );
     claw.rotation.x = Math.PI / 2;
     rig.weaponOrRig.add(claw);
   }
 
-  // Rig dorsale: generatore ancora gravitazionale
-  const packGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.16, 0.22, 6), geoms);
-  const pack = new THREE.Mesh(packGeo, m.secondary);
-  pack.position.set(0, 0, -0.05);
+  const pack = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.14, 0.165, 0.22, 6), geoms),
+    m.secondary,
+  );
+  pack.position.set(0, 0, -0.055);
   rig.dorsalRig.add(pack);
 
-  const stasisRingGeo = trackGeo(new THREE.TorusGeometry(0.14, 0.022, 8, 18), geoms);
-  const stasisRing = new THREE.Mesh(stasisRingGeo, m.teamNeon);
+  const stasisRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.145, 0.022, 8, 18), geoms),
+    m.teamNeon,
+  );
   stasisRing.position.set(0, 0.02, -0.14);
   rig.dorsalRig.add(stasisRing);
 
-  // Elmo Nano cromato con cresta dorata e barba corazzata geometrica
-  const helmGeo = createLathePart(
-    [
-      [0, 0],
-      [0.125, 0.01],
-      [0.135, 0.09],
-      [0.1, 0.17],
-      [0, 0.19],
-    ],
-    12,
+  buildSculptedHelm(
+    rig.head,
+    {
+      width: 0.122,
+      height: 0.19,
+      depth: 0.132,
+      shellMat: m.chrome,
+      browMat: m.secondary,
+      visorMat: m.visor,
+    },
     geoms,
   );
-  const helm = new THREE.Mesh(helmGeo, m.chrome);
-  rig.head.add(helm);
 
   const crestGeo = createBeveledPlate(
     [
-      [-0.02, 0],
-      [0.02, 0],
-      [0.025, 0.11],
-      [-0.025, 0.11],
+      [-0.022, 0],
+      [0.026, 0.02],
+      [0.024, 0.12],
+      [-0.04, 0.095],
+      [-0.025, 0],
     ],
     0.16,
     0.008,
@@ -594,31 +703,30 @@ export function buildBramAnvilRig(
     geoms,
   );
   const crest = new THREE.Mesh(crestGeo, m.secondary);
-  crest.position.set(0, 0.15, 0);
+  crest.position.set(0, 0.16, 0);
   crest.rotation.y = Math.PI / 2;
   rig.head.add(crest);
 
-  const visorGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.036, 0.05), geoms);
-  const visor = new THREE.Mesh(visorGeo, m.teamNeon);
-  visor.position.set(0, 0.085, 0.115);
-  rig.head.add(visor);
-
-  const beardGeo = createBeveledPlate(
-    [
-      [-0.085, 0.02],
-      [0.085, 0.02],
-      [0.06, -0.11],
-      [0, -0.14],
-      [-0.06, -0.11],
-    ],
-    0.06,
-    0.01,
-    0.01,
-    geoms,
-  );
-  const beard = new THREE.Mesh(beardGeo, m.secondary);
-  beard.position.set(0, 0.02, 0.115);
-  rig.head.add(beard);
+  for (let i = 0; i < 3; i++) {
+    const bw = 0.092 - i * 0.018;
+    const plateGeo = createBeveledPlate(
+      [
+        [-bw, 0.024],
+        [bw, 0.024],
+        [bw * 0.72, -0.032],
+        [0, -0.046],
+        [-bw * 0.72, -0.032],
+      ],
+      0.046,
+      0.007,
+      0.007,
+      geoms,
+    );
+    const plate = new THREE.Mesh(plateGeo, i === 1 ? m.chrome : m.secondary);
+    plate.position.set(0, 0.02 - i * 0.044, 0.12 - i * 0.008);
+    plate.rotation.x = 0.12;
+    rig.head.add(plate);
+  }
 
   rig.ambientUpdaters.push((elapsed) => {
     stasisRing.rotation.z = elapsed * 1.4;
