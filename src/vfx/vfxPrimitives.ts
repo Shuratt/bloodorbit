@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getProceduralTextures } from '../entities/ProceduralTextures';
 
 // ============================================================================
 // EASING HELPERS
@@ -106,7 +107,7 @@ export class VfxGeometryBank {
     this.sphereGeo = new THREE.SphereGeometry(0.32, 14, 12);
     this.featherGeo = this.createFeatherGeometry();
     this.lineQuadGeo = new THREE.PlaneGeometry(0.12, 1).rotateX(-Math.PI / 2);
-    this.glowTexture = this.createGlowTexture();
+    this.glowTexture = getProceduralTextures().particleGlow;
     this.scanlineTexture = this.createScanlineTexture();
   }
 
@@ -118,27 +119,6 @@ export class VfxGeometryBank {
     const geo = new THREE.ShapeGeometry(shape, 4);
     geo.computeVertexNormals();
     return geo;
-  }
-
-  private createGlowTexture(): THREE.CanvasTexture {
-    const size = 64;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      const half = size / 2;
-      const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
-      grad.addColorStop(0, 'rgba(255,255,255,1)');
-      grad.addColorStop(0.28, 'rgba(255,255,255,0.82)');
-      grad.addColorStop(0.62, 'rgba(255,255,255,0.22)');
-      grad.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, size, size);
-    }
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.needsUpdate = true;
-    return tex;
   }
 
   private createScanlineTexture(): THREE.CanvasTexture {
@@ -178,7 +158,6 @@ export class VfxGeometryBank {
     this.sphereGeo.dispose();
     this.featherGeo.dispose();
     this.lineQuadGeo.dispose();
-    this.glowTexture.dispose();
     this.scanlineTexture.dispose();
   }
 }
@@ -451,15 +430,63 @@ interface ActiveFloatingText {
   baseScale: number;
 }
 
+const MAX_FCT_POOL_SIZE = 48;
+
 export class FloatingCombatTextLayer {
   private readonly layer: HTMLElement;
   private readonly items: ActiveFloatingText[] = [];
+  private readonly pool: HTMLElement[] = [];
   private readonly projVec = new THREE.Vector3();
+  private readonly resizeObserver: ResizeObserver | null;
+  private viewportWidth: number;
+  private viewportHeight: number;
 
   constructor(container: HTMLElement) {
     this.layer = document.createElement('div');
     this.layer.className = 'vfx-floating-text-layer';
     container.appendChild(this.layer);
+
+    this.viewportWidth = container.clientWidth || window.innerWidth;
+    this.viewportHeight = container.clientHeight || window.innerHeight;
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const w = entry.contentRect.width;
+        const h = entry.contentRect.height;
+        if (w > 0 && h > 0) {
+          this.viewportWidth = w;
+          this.viewportHeight = h;
+        }
+      });
+      this.resizeObserver.observe(container);
+    } else {
+      this.resizeObserver = null;
+    }
+  }
+
+  private acquireElement(variant: FloatingTextVariant, text: string): HTMLElement {
+    let el = this.pool.pop();
+    if (!el) {
+      el = document.createElement('div');
+      this.layer.appendChild(el);
+    }
+    el.className = `vfx-fct vfx-fct--${variant}`;
+    el.textContent = text;
+    el.style.display = 'block';
+    el.style.opacity = '1';
+    return el;
+  }
+
+  private releaseElement(el: HTMLElement): void {
+    el.style.display = 'none';
+    el.style.opacity = '0';
+    if (this.pool.length < MAX_FCT_POOL_SIZE) {
+      this.pool.push(el);
+    } else {
+      el.remove();
+    }
   }
 
   public spawn(
@@ -468,10 +495,7 @@ export class FloatingCombatTextLayer {
     options: FloatingTextOptions = {},
   ): void {
     const variant = options.variant ?? 'damage';
-    const el = document.createElement('div');
-    el.className = `vfx-fct vfx-fct--${variant}`;
-    el.textContent = text;
-    this.layer.appendChild(el);
+    const el = this.acquireElement(variant, text);
 
     const startPos = worldPos.clone();
     startPos.y += options.offsetY ?? 1.48;
@@ -488,8 +512,9 @@ export class FloatingCombatTextLayer {
   }
 
   public update(dt: number, camera: THREE.PerspectiveCamera): void {
-    const width = this.layer.clientWidth || window.innerWidth;
-    const height = this.layer.clientHeight || window.innerHeight;
+    if (this.items.length === 0) return;
+    const width = this.viewportWidth || window.innerWidth;
+    const height = this.viewportHeight || window.innerHeight;
 
     for (let i = this.items.length - 1; i >= 0; i--) {
       const item = this.items[i]!;
@@ -497,7 +522,7 @@ export class FloatingCombatTextLayer {
       const t = Math.min(item.elapsed / item.duration, 1);
 
       if (t >= 1) {
-        item.el.remove();
+        this.releaseElement(item.el);
         this.items.splice(i, 1);
         continue;
       }
@@ -523,13 +548,21 @@ export class FloatingCombatTextLayer {
 
   public clear(): void {
     for (const item of this.items) {
-      item.el.remove();
+      this.releaseElement(item.el);
     }
     this.items.length = 0;
   }
 
   public dispose(): void {
-    this.clear();
+    this.resizeObserver?.disconnect();
+    for (const item of this.items) {
+      item.el.remove();
+    }
+    this.items.length = 0;
+    for (const el of this.pool) {
+      el.remove();
+    }
+    this.pool.length = 0;
     this.layer.remove();
   }
 }

@@ -228,13 +228,13 @@ function bootstrap(): () => void {
   let aiTurnRunning = false;
 
   const refreshRaycastTargets = (): void => {
-    const unitRoots: THREE.Object3D[] = [];
+    const unitProxies: THREE.Object3D[] = [];
     for (const visual of unitVisuals.values()) {
       if (visual.root.visible) {
-        unitRoots.push(visual.root);
+        unitProxies.push(visual.pickTarget);
       }
     }
-    raycaster.setTargets([...arenaView.getRaycastTargets(), ...unitRoots]);
+    raycaster.setTargets([...arenaView.getRaycastTargets(), ...unitProxies]);
   };
 
   const syncUnitVisuals = (): void => {
@@ -850,19 +850,26 @@ function bootstrap(): () => void {
     matchHud.setGridVisible(visible);
   });
 
+  const isSameCoord = (a: GridCoord | null, b: GridCoord | null): boolean => {
+    if (a === null && b === null) return true;
+    if (a === null || b === null) return false;
+    return a.x === b.x && a.z === b.z;
+  };
+
   const unsubHover = raycaster.onHover((hit) => {
-    if (!hit || manager.getState().phase === 'DRAFT' || manager.getState().phase === 'MAIN_MENU') {
-      hoveredCoord = null;
-      arenaView.setHoveredCoord(null);
-      matchHud.setHoveredCoord(null);
-      updateHoverPathPreview();
+    const phase = manager.getState().phase;
+    const nextCoord =
+      !hit || phase === 'DRAFT' || phase === 'MAIN_MENU'
+        ? null
+        : arenaView.resolveHitCoord(hit.object, hit.point, hit.intersection.instanceId);
+
+    if (isSameCoord(hoveredCoord, nextCoord)) {
       return;
     }
 
-    const coord = arenaView.resolveHitCoord(hit.object, hit.point);
-    hoveredCoord = coord;
-    arenaView.setHoveredCoord(coord);
-    matchHud.setHoveredCoord(coord);
+    hoveredCoord = nextCoord;
+    arenaView.setHoveredCoord(nextCoord);
+    matchHud.setHoveredCoord(nextCoord);
     updateHoverPathPreview();
   });
 
@@ -877,7 +884,7 @@ function bootstrap(): () => void {
       return;
     }
 
-    const coord = arenaView.resolveHitCoord(hit.object, hit.point);
+    const coord = arenaView.resolveHitCoord(hit.object, hit.point, hit.intersection.instanceId);
     if (!coord) return;
     const tile = getTile(state.board, coord);
     if (!tile || tile.hasPillar) return;

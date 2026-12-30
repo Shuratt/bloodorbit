@@ -24,7 +24,12 @@ interface UnitChipRefs {
   nameEl: HTMLElement;
   lastHp: number;
   lastMaxHp: number;
+  lastElev: number;
+  lastHasFlag: boolean;
+  cachedWidth: number;
+  cachedHeight: number;
   flashTimer: number | null;
+  flashRafId: number | null;
 }
 
 export interface PathBadgeData {
@@ -53,6 +58,9 @@ export class WorldOverlays {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly unitChips = new Map<string, UnitChipRefs>();
   private readonly projVec = new THREE.Vector3();
+  private readonly resizeObserver: ResizeObserver | null;
+  private viewportWidth: number;
+  private viewportHeight: number;
 
   private hoveredCoord: GridCoord | null = null;
   private activePathBadge: PathBadgeData | null = null;
@@ -78,6 +86,24 @@ export class WorldOverlays {
     this.root.appendChild(this.unitsLayer);
     this.root.appendChild(this.badgeEl);
     container.appendChild(this.root);
+
+    this.viewportWidth = container.clientWidth || window.innerWidth;
+    this.viewportHeight = container.clientHeight || window.innerHeight;
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const w = entry.contentRect.width;
+        const h = entry.contentRect.height;
+        if (w > 0 && h > 0) {
+          this.viewportWidth = w;
+          this.viewportHeight = h;
+        }
+      });
+      this.resizeObserver.observe(container);
+    } else {
+      this.resizeObserver = null;
+    }
   }
 
   public setHoveredInfo(
@@ -154,8 +180,8 @@ export class WorldOverlays {
     this.root.style.display = visible ? 'block' : 'none';
     if (!visible) return;
 
-    const width = this.root.clientWidth || window.innerWidth;
-    const height = this.root.clientHeight || window.innerHeight;
+    const width = this.viewportWidth || window.innerWidth;
+    const height = this.viewportHeight || window.innerHeight;
     const activeIds = new Set<string>();
     const placedChips: Array<{
       chip: UnitChipRefs;
@@ -196,34 +222,49 @@ export class WorldOverlays {
       const sy = (-this.projVec.y * 0.5 + 0.5) * height;
       chip.el.style.display = 'flex';
 
-      // Flash bianco/cremisi quando l'unità subisce danno
+      // Flash bianco/cremisi quando l'unità subisce danno (senza reflow forzato)
       if (unit.stats.hp < chip.lastHp) {
         chip.el.classList.remove('is-damaged');
-        void chip.el.offsetWidth;
-        chip.el.classList.add('is-damaged');
+        if (chip.flashRafId !== null) window.cancelAnimationFrame(chip.flashRafId);
         if (chip.flashTimer !== null) window.clearTimeout(chip.flashTimer);
-        chip.flashTimer = window.setTimeout(() => {
-          chip?.el.classList.remove('is-damaged');
-          if (chip) chip.flashTimer = null;
-        }, 460);
+        chip.flashRafId = window.requestAnimationFrame(() => {
+          chip.flashRafId = null;
+          chip.el.classList.add('is-damaged');
+          chip.flashTimer = window.setTimeout(() => {
+            chip.el.classList.remove('is-damaged');
+            chip.flashTimer = null;
+          }, 460);
+        });
       }
 
-      if (unit.stats.hp !== chip.lastHp || unit.stats.maxHp !== chip.lastMaxHp) {
+      const hpChanged = unit.stats.hp !== chip.lastHp || unit.stats.maxHp !== chip.lastMaxHp;
+      if (hpChanged) {
         this.updateHpTicks(chip, unit.stats.hp, unit.stats.maxHp);
+        chip.hpText.textContent = `${unit.stats.hp}`;
         chip.lastHp = unit.stats.hp;
         chip.lastMaxHp = unit.stats.maxHp;
       }
 
-      chip.hpText.textContent = `${unit.stats.hp}`;
-      chip.flagTag.style.display = unit.hasFlag ? 'inline-flex' : 'none';
-      chip.el.classList.toggle('unit-chip--carrier', unit.hasFlag);
+      if (unit.hasFlag !== chip.lastHasFlag) {
+        chip.flagTag.style.display = unit.hasFlag ? 'inline-flex' : 'none';
+        chip.el.classList.toggle('unit-chip--carrier', unit.hasFlag);
+        chip.lastHasFlag = unit.hasFlag;
+        this.updateChipCachedSize(chip, unit);
+      }
+
       chip.el.classList.toggle('unit-chip--selected', state.selectedUnitId === unit.id);
 
-      if (unit.elevation > 0) {
-        chip.elevBadge.style.display = 'inline-flex';
-        chip.elevText.textContent = `h${unit.elevation}`;
-      } else {
-        chip.elevBadge.style.display = 'none';
+      if (unit.elevation !== chip.lastElev) {
+        if (unit.elevation > 0) {
+          chip.elevBadge.style.display = 'inline-flex';
+          chip.elevText.textContent = `h${unit.elevation}`;
+        } else {
+          chip.elevBadge.style.display = 'none';
+        }
+        chip.lastElev = unit.elevation;
+        this.updateChipCachedSize(chip, unit);
+      } else if (hpChanged) {
+        this.updateChipCachedSize(chip, unit);
       }
 
       let dotClass = 'dot--ready';
@@ -241,8 +282,8 @@ export class WorldOverlays {
         chip,
         sx,
         sy,
-        w: Math.max(chip.el.offsetWidth, 86),
-        h: Math.max(chip.el.offsetHeight, 26) + (unit.hasFlag ? 16 : 0),
+        w: chip.cachedWidth,
+        h: chip.cachedHeight,
         z: this.projVec.z,
       });
     }
@@ -285,6 +326,7 @@ export class WorldOverlays {
     for (const [id, chip] of this.unitChips.entries()) {
       if (!activeIds.has(id)) {
         if (chip.flashTimer !== null) window.clearTimeout(chip.flashTimer);
+        if (chip.flashRafId !== null) window.cancelAnimationFrame(chip.flashRafId);
         chip.el.remove();
         this.unitChips.delete(id);
       }
@@ -438,12 +480,14 @@ export class WorldOverlays {
 
     const elevBadge = document.createElement('span');
     elevBadge.className = 'unit-chip__elev';
-    elevBadge.style.display = 'none';
+    elevBadge.style.display = unit.elevation > 0 ? 'inline-flex' : 'none';
     const elevText = document.createElement('span');
+    elevText.textContent = unit.elevation > 0 ? `h${unit.elevation}` : '';
     elevBadge.append(elevText);
 
     const hpText = document.createElement('span');
     hpText.className = 'unit-chip__hp-num';
+    hpText.textContent = `${unit.stats.hp}`;
 
     top.append(dot, nameEl, elevBadge, hpText);
 
@@ -463,15 +507,33 @@ export class WorldOverlays {
       nameEl,
       lastHp: unit.stats.hp,
       lastMaxHp: unit.stats.maxHp,
+      lastElev: unit.elevation,
+      lastHasFlag: unit.hasFlag,
+      cachedWidth: 88,
+      cachedHeight: 28,
       flashTimer: null,
+      flashRafId: null,
     };
+    this.updateChipCachedSize(chip, unit);
     this.updateHpTicks(chip, unit.stats.hp, unit.stats.maxHp);
     return chip;
   }
 
+  private updateChipCachedSize(chip: UnitChipRefs, unit: UnitInstance): void {
+    const shortName = unit.name.split(' ')[0] ?? unit.name;
+    const hpDigits = String(unit.stats.hp).length;
+    const elevExtra = unit.elevation > 0 ? 22 : 0;
+    const estimatedW = 34 + shortName.length * 6.5 + hpDigits * 7 + elevExtra;
+    const tickW = Math.min(unit.stats.maxHp, 18) * 5.2 + 12;
+    chip.cachedWidth = Math.max(86, Math.round(Math.max(estimatedW, tickW)));
+    chip.cachedHeight = 28 + (unit.hasFlag ? 16 : 0);
+  }
+
   public dispose(): void {
+    this.resizeObserver?.disconnect();
     for (const chip of this.unitChips.values()) {
       if (chip.flashTimer !== null) window.clearTimeout(chip.flashTimer);
+      if (chip.flashRafId !== null) window.cancelAnimationFrame(chip.flashRafId);
     }
     this.unitChips.clear();
     this.root.remove();

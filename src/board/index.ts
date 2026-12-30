@@ -56,3 +56,5 @@ export type {
 
 export { ArenaView } from './ArenaView';
 export type { ArenaViewOptions, TileHighlightCategory } from './ArenaView';
+export { StadiumFrame } from './StadiumFrame';
+export { ArenaOverlays } from './ArenaOverlays';

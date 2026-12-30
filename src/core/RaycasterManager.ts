@@ -37,6 +37,7 @@ export class RaycasterManager {
   private pointerInside = false;
   private pointerDownPos: { x: number; y: number; button: number } | null = null;
   private lastHoveredObject: THREE.Object3D | null = null;
+  private lastHoveredInstanceId: number | undefined = undefined;
 
   private readonly hoverListeners = new Set<HoverListener>();
   private readonly clickListeners = new Set<ClickListener>();
@@ -74,6 +75,7 @@ export class RaycasterManager {
     this.targets = this.targets.filter((item) => item !== target);
     if (this.lastHoveredObject === target) {
       this.lastHoveredObject = null;
+      this.lastHoveredInstanceId = undefined;
       this.emitHover(null);
     }
   }
@@ -139,7 +141,18 @@ export class RaycasterManager {
   private evaluateHover(): void {
     const hit = this.pickCurrent();
     this.domElement.style.cursor = hit ? 'pointer' : 'grab';
-    this.lastHoveredObject = hit ? hit.object : null;
+
+    const nextObj = hit ? hit.object : null;
+    const nextInstanceId = hit ? hit.intersection.instanceId : undefined;
+    if (
+      nextObj === this.lastHoveredObject &&
+      nextInstanceId === this.lastHoveredInstanceId
+    ) {
+      return;
+    }
+
+    this.lastHoveredObject = nextObj;
+    this.lastHoveredInstanceId = nextInstanceId;
     this.emitHover(hit);
   }
 
@@ -205,6 +218,7 @@ export class RaycasterManager {
     this.domElement.style.cursor = 'default';
     if (this.lastHoveredObject !== null) {
       this.lastHoveredObject = null;
+      this.lastHoveredInstanceId = undefined;
       this.emitHover(null);
     }
   };

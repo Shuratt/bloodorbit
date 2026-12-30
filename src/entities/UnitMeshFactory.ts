@@ -43,6 +43,7 @@ export type UnitActionStatus = 'READY' | 'PARTIAL' | 'EXHAUSTED';
  */
 export interface UnitVisualHandle {
   readonly root: THREE.Group;
+  readonly pickTarget: THREE.Object3D;
   readonly classId: ClassId;
   readonly athleteId: string | undefined;
   readonly team: TeamId;
@@ -272,6 +273,21 @@ export function createUnitMesh(
 
   const showDecorations = options.showTacticalDecorations ?? true;
   const tex = getProceduralTextures();
+
+  // Hitbox cilindrica invisibile dedicata per raycasting leggero (evita traversata multi-snodo)
+  const pickProxyGeo = new THREE.CylinderGeometry(0.41, 0.41, 1.32, 8);
+  const pickProxyMat = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: false,
+  });
+  geoms.push(pickProxyGeo);
+  mats.push(pickProxyMat);
+  const pickProxy = new THREE.Mesh(pickProxyGeo, pickProxyMat);
+  pickProxy.name = 'unit-pick-proxy';
+  pickProxy.position.y = 0.66;
+  pickProxy.userData.pickProxy = true;
+  pickProxy.visible = showDecorations;
+  root.add(pickProxy);
 
   // Ombra di contatto morbida sotto ogni unità (anche nello Studio Preview)
   const contactShadowGeo = new THREE.PlaneGeometry(0.84, 0.84).rotateX(-Math.PI / 2);
@@ -548,6 +564,7 @@ export function createUnitMesh(
     const world = gridToWorld(coord, elevation, 0);
     root.position.copy(world);
     root.userData.coord = { x: coord.x, z: coord.z };
+    pickProxy.userData.coord = { x: coord.x, z: coord.z };
   };
 
   const setFacingDirection = (dx: number, dz: number): void => {
@@ -581,6 +598,7 @@ export function createUnitMesh(
 
   return {
     root,
+    pickTarget: pickProxy,
     classId,
     athleteId: options.athleteId,
     team,
