@@ -11,14 +11,20 @@ import {
 } from '../rules';
 import type { MatchManager } from '../state';
 import type { GridCoord, UnitInstance } from '../types/game';
+import { escapeHtml, getActionIconSvg } from './icons';
 
 interface UnitChipRefs {
   el: HTMLElement;
-  hpFill: HTMLElement;
+  hpBar: HTMLElement;
   hpText: HTMLElement;
   dot: HTMLElement;
+  elevBadge: HTMLElement;
+  elevText: HTMLElement;
   flagTag: HTMLElement;
   nameEl: HTMLElement;
+  lastHp: number;
+  lastMaxHp: number;
+  flashTimer: number | null;
 }
 
 export interface PathBadgeData {
@@ -33,18 +39,11 @@ export interface PathBadgeData {
   hasPlasma: boolean;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 /**
  * Gestisce gli overlay HTML proiettati nello spazio 3D:
- * - Indicatori compatti HP / stato attivazione / bandiera ancorati alle unità 3D
- * - Badge tattici sul terreno per anteprima percorso (Schivata %, dislivello, caduta) e Zone Speciali
+ * - Targhette unità compatte pro: barra HP a tacche discrete (con flash danno),
+ *   indicatore diamante Pronto/Attivato, badge quota (`h1/h2/h3`) e Bandiera animata SVG
+ * - Badge tattici sul terreno con icone SVG custom (Dado Schivata, Caduta, Quota, Bandiera)
  */
 export class WorldOverlays {
   private readonly root: HTMLElement;
@@ -158,6 +157,14 @@ export class WorldOverlays {
     const width = this.root.clientWidth || window.innerWidth;
     const height = this.root.clientHeight || window.innerHeight;
     const activeIds = new Set<string>();
+    const placedChips: Array<{
+      chip: UnitChipRefs;
+      sx: number;
+      sy: number;
+      w: number;
+      h: number;
+      z: number;
+    }> = [];
 
     for (const unit of state.units) {
       const visual = unitVisuals.get(unit.id);
@@ -177,7 +184,7 @@ export class WorldOverlays {
       }
 
       this.projVec.copy(visual.root.position);
-      this.projVec.y += 1.32;
+      this.projVec.y += 1.38;
       this.projVec.project(this.camera);
 
       if (this.projVec.z > 1 || this.projVec.z < -1) {
@@ -188,16 +195,36 @@ export class WorldOverlays {
       const sx = (this.projVec.x * 0.5 + 0.5) * width;
       const sy = (-this.projVec.y * 0.5 + 0.5) * height;
       chip.el.style.display = 'flex';
-      chip.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
 
-      const hpPct = Math.max(0, Math.min(100, (unit.stats.hp / unit.stats.maxHp) * 100));
-      chip.hpFill.style.width = `${hpPct}%`;
-      chip.hpFill.className = `unit-chip__hp-fill ${
-        hpPct > 55 ? 'hp--ok' : hpPct > 28 ? 'hp--warn' : 'hp--danger'
-      }`;
+      // Flash bianco/cremisi quando l'unità subisce danno
+      if (unit.stats.hp < chip.lastHp) {
+        chip.el.classList.remove('is-damaged');
+        void chip.el.offsetWidth;
+        chip.el.classList.add('is-damaged');
+        if (chip.flashTimer !== null) window.clearTimeout(chip.flashTimer);
+        chip.flashTimer = window.setTimeout(() => {
+          chip?.el.classList.remove('is-damaged');
+          if (chip) chip.flashTimer = null;
+        }, 460);
+      }
+
+      if (unit.stats.hp !== chip.lastHp || unit.stats.maxHp !== chip.lastMaxHp) {
+        this.updateHpTicks(chip, unit.stats.hp, unit.stats.maxHp);
+        chip.lastHp = unit.stats.hp;
+        chip.lastMaxHp = unit.stats.maxHp;
+      }
+
       chip.hpText.textContent = `${unit.stats.hp}`;
       chip.flagTag.style.display = unit.hasFlag ? 'inline-flex' : 'none';
+      chip.el.classList.toggle('unit-chip--carrier', unit.hasFlag);
       chip.el.classList.toggle('unit-chip--selected', state.selectedUnitId === unit.id);
+
+      if (unit.elevation > 0) {
+        chip.elevBadge.style.display = 'inline-flex';
+        chip.elevText.textContent = `h${unit.elevation}`;
+      } else {
+        chip.elevBadge.style.display = 'none';
+      }
 
       let dotClass = 'dot--ready';
       if (unit.isKnockedDown) {
@@ -208,17 +235,61 @@ export class WorldOverlays {
       } else {
         dotClass = 'dot--idle';
       }
-      chip.dot.className = `unit-chip__dot ${dotClass}`;
+      chip.dot.className = `unit-chip__diamond ${dotClass}`;
+
+      placedChips.push({
+        chip,
+        sx,
+        sy,
+        w: Math.max(chip.el.offsetWidth, 86),
+        h: Math.max(chip.el.offsetHeight, 26) + (unit.hasFlag ? 16 : 0),
+        z: this.projVec.z,
+      });
+    }
+
+    // Leggero pass di de-overlap in screen-space: evita sovrapposizioni tra unità adiacenti
+    placedChips.sort((a, b) => b.sy - a.sy);
+    const settled: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+    const padX = 4;
+    const padY = 4;
+
+    for (const item of placedChips) {
+      let curY = item.sy;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const left = item.sx - item.w * 0.5 - padX;
+        const right = item.sx + item.w * 0.5 + padX;
+        const bottom = curY;
+        const top = curY - item.h - padY;
+
+        let pushed = false;
+        for (const box of settled) {
+          if (right > box.left && left < box.right && bottom > box.top && top < box.bottom) {
+            curY = box.top - 1;
+            pushed = true;
+            break;
+          }
+        }
+        if (!pushed) break;
+      }
+
+      settled.push({
+        left: item.sx - item.w * 0.5,
+        right: item.sx + item.w * 0.5,
+        top: curY - item.h,
+        bottom: curY,
+      });
+      item.chip.el.style.transform = `translate3d(${item.sx.toFixed(1)}px, ${curY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      item.chip.el.style.zIndex = String(Math.round((1 - item.z) * 100));
     }
 
     for (const [id, chip] of this.unitChips.entries()) {
       if (!activeIds.has(id)) {
+        if (chip.flashTimer !== null) window.clearTimeout(chip.flashTimer);
         chip.el.remove();
         this.unitChips.delete(id);
       }
     }
 
-    // Posiziona il badge tattico sul terreno se visibile
     if (this.hoveredCoord && this.badgeEl.style.display !== 'none') {
       const tile = getTile(state.board, this.hoveredCoord);
       if (tile) {
@@ -231,6 +302,20 @@ export class WorldOverlays {
         }
       }
     }
+  }
+
+  private updateHpTicks(chip: UnitChipRefs, hp: number, maxHp: number): void {
+    const clampedMax = Math.max(1, Math.min(maxHp, 18));
+    const ratio = maxHp > 0 ? Math.max(0, Math.min(1, hp / maxHp)) : 0;
+    const filledCount = hp <= 0 ? 0 : Math.max(1, Math.round(ratio * clampedMax));
+    const hpPct = ratio * 100;
+    const toneClass = hpPct > 55 ? 'hp--ok' : hpPct > 28 ? 'hp--warn' : 'hp--danger';
+
+    const ticksHtml = Array.from({ length: clampedMax }, (_, idx) => {
+      const filled = idx < filledCount;
+      return `<i class="unit-chip__tick ${filled ? toneClass : 'tick--empty'}"></i>`;
+    }).join('');
+    chip.hpBar.innerHTML = ticksHtml;
   }
 
   private refreshBadgeContent(): void {
@@ -252,22 +337,22 @@ export class WorldOverlays {
       const p = this.activePathBadge;
       if (p.dodgePercent !== null) {
         const cls = p.dodgePercent >= 70 ? 'wbadge--ok' : p.dodgePercent >= 45 ? 'wbadge--warn' : 'wbadge--danger';
-        badges.push(`<span class="wbadge ${cls}">Schivata ${p.dodgePercent}%</span>`);
+        badges.push(`<span class="wbadge ${cls}">${getActionIconSvg('DODGE_DIE', 11)} Schivata ${p.dodgePercent}%</span>`);
       }
       if (p.hasFallRisk) {
-        badges.push(`<span class="wbadge wbadge--danger">Caduta -${p.impactDamage} HP</span>`);
+        badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('BOLT_FALL', 11)} Caduta -${p.impactDamage} HP</span>`);
       }
       if (p.climbCount > 0) {
-        badges.push(`<span class="wbadge wbadge--cyan">Salita +${p.climbCount}</span>`);
+        badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('ELEVATION', 11)} Salita +${p.climbCount}</span>`);
       }
       if (p.viaJump) {
-        badges.push('<span class="wbadge wbadge--ok">Balzo</span>');
+        badges.push(`<span class="wbadge wbadge--ok">${getActionIconSvg('JUMP', 11)} Balzo</span>`);
       }
       if (p.viaWarp) {
-        badges.push('<span class="wbadge wbadge--violet">Warp</span>');
+        badges.push(`<span class="wbadge wbadge--violet">${getActionIconSvg('WARP', 11)} Warp</span>`);
       }
       if (p.hasPlasma) {
-        badges.push('<span class="wbadge wbadge--danger">Plasma -3 HP</span>');
+        badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('PLASMA', 11)} Plasma -3 HP</span>`);
       }
     } else if (state.phase === 'PLAYER_TURN') {
       const selected = state.units.find((u) => u.id === state.selectedUnitId) ?? null;
@@ -276,7 +361,7 @@ export class WorldOverlays {
 
       const hoveredDecoy = getDecoyAt(state.decoys, this.hoveredCoord);
       if (hoveredDecoy) {
-        badges.push('<span class="wbadge wbadge--cyan">Mirage Decoy (TZ)</span>');
+        badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('ABILITY', 11)} Mirage Decoy (TZ)</span>`);
       }
 
       if (selected && selected.team === 'PLAYER' && isUnitOnField(selected) && hoveredUnit) {
@@ -284,7 +369,7 @@ export class WorldOverlays {
           const prev = previewBlock(state.units, selected, hoveredUnit, state.flags);
           if (prev.valid) {
             badges.push(
-              `<span class="wbadge wbadge--danger">Placca · ${prev.expectedDamage} DMG · KD ${prev.knockdownChancePercent}%${
+              `<span class="wbadge wbadge--danger">${getActionIconSvg('BLOCK', 11)} ${prev.expectedDamage} DMG · KD ${prev.knockdownChancePercent}%${
                 prev.reactivePlatingReflectDamage > 0 ? ' · Rifl -1' : ''
               }</span>`,
             );
@@ -295,7 +380,7 @@ export class WorldOverlays {
           });
           if (passEval.valid) {
             badges.push(
-              `<span class="wbadge wbadge--gold">${passEval.isHandoff ? 'Handoff 100%' : `Passaggio ${passEval.chancePercent}%`}</span>`,
+              `<span class="wbadge wbadge--gold">${getActionIconSvg('PASS', 11)} ${passEval.isHandoff ? 'Handoff 100%' : `Pass ${passEval.chancePercent}%`}</span>`,
             );
           }
         }
@@ -305,11 +390,21 @@ export class WorldOverlays {
     if (badges.length === 0) {
       if (tile.specialZone) {
         const spec = SPECIAL_ZONE_SPECS[tile.specialZone];
+        const zIcon =
+          tile.specialZone === 'ROLLER_BOOST'
+            ? 'SPRINT'
+            : tile.specialZone === 'WARP_CONDUIT'
+              ? 'WARP'
+              : tile.specialZone === 'JUMP_PAD'
+                ? 'JUMP'
+                : tile.specialZone === 'PLASMA_HAZARD'
+                  ? 'PLASMA'
+                  : 'ABILITY';
         badges.push(
-          `<span class="wbadge wbadge--violet">${escapeHtml(spec.label)} (${escapeHtml(spec.shortTag)})</span>`,
+          `<span class="wbadge wbadge--violet">${getActionIconSvg(zIcon, 11)} ${escapeHtml(spec.label)}</span>`,
         );
       } else if (tile.elevation > 0 && !tile.hasPillar) {
-        badges.push(`<span class="wbadge wbadge--cyan">Quota h=${tile.elevation}</span>`);
+        badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('ELEVATION', 11)} h${tile.elevation}</span>`);
       }
     }
 
@@ -326,38 +421,58 @@ export class WorldOverlays {
     const el = document.createElement('div');
     el.className = `unit-chip ${unit.team === 'PLAYER' ? 'unit-chip--player' : 'unit-chip--ai'}`;
 
+    const flagTag = document.createElement('span');
+    flagTag.className = 'unit-chip__flag';
+    flagTag.innerHTML = getActionIconSvg('FLAG_CARRIED', 13);
+    flagTag.style.display = 'none';
+
     const top = document.createElement('div');
     top.className = 'unit-chip__top';
 
     const dot = document.createElement('span');
-    dot.className = 'unit-chip__dot';
+    dot.className = 'unit-chip__diamond dot--ready';
 
     const nameEl = document.createElement('span');
     nameEl.className = 'unit-chip__name';
     nameEl.textContent = unit.name.split(' ')[0] ?? unit.name;
 
-    const flagTag = document.createElement('span');
-    flagTag.className = 'unit-chip__flag';
-    flagTag.textContent = '⚑';
-    flagTag.style.display = 'none';
+    const elevBadge = document.createElement('span');
+    elevBadge.className = 'unit-chip__elev';
+    elevBadge.style.display = 'none';
+    const elevText = document.createElement('span');
+    elevBadge.append(elevText);
 
     const hpText = document.createElement('span');
     hpText.className = 'unit-chip__hp-num';
 
-    top.append(dot, nameEl, flagTag, hpText);
+    top.append(dot, nameEl, elevBadge, hpText);
 
-    const hpTrack = document.createElement('div');
-    hpTrack.className = 'unit-chip__hp-track';
-    const hpFill = document.createElement('div');
-    hpFill.className = 'unit-chip__hp-fill';
-    hpTrack.appendChild(hpFill);
+    const hpBar = document.createElement('div');
+    hpBar.className = 'unit-chip__hp-ticks';
 
-    el.append(top, hpTrack);
+    el.append(flagTag, top, hpBar);
 
-    return { el, hpFill, hpText, dot, flagTag, nameEl };
+    const chip: UnitChipRefs = {
+      el,
+      hpBar,
+      hpText,
+      dot,
+      elevBadge,
+      elevText,
+      flagTag,
+      nameEl,
+      lastHp: unit.stats.hp,
+      lastMaxHp: unit.stats.maxHp,
+      flashTimer: null,
+    };
+    this.updateHpTicks(chip, unit.stats.hp, unit.stats.maxHp);
+    return chip;
   }
 
   public dispose(): void {
+    for (const chip of this.unitChips.values()) {
+      if (chip.flashTimer !== null) window.clearTimeout(chip.flashTimer);
+    }
     this.unitChips.clear();
     this.root.remove();
   }

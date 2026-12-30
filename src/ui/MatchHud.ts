@@ -15,7 +15,14 @@ import {
 import type { MatchManager, PlayerCommandMode } from '../state';
 import type { FlagState, GamePhase, GridCoord, TeamId, UnitInstance } from '../types/game';
 import { AthleteTurntablePreview } from './AthleteTurntablePreview';
-import { escapeHtml, getActionIconSvg, getRoleIconSvg } from './uiIcons';
+import {
+  escapeHtml,
+  getAbilityIconSvg,
+  getActionIconSvg,
+  getCornerBracketsSvg,
+  getFlagStatusIconSvg,
+  getRoleEmblemSvg,
+} from './icons';
 
 function phaseLabel(phase: string): string {
   switch (phase) {
@@ -48,19 +55,29 @@ function classifyLogEntry(entry: string): string {
   if (lower.includes('pass') || lower.includes('handoff') || lower.includes('lancio')) {
     return 'log-entry--pass';
   }
-  if (lower.includes('abilità') || lower.includes('blink') || lower.includes('slam') || lower.includes('lance') || lower.includes('swap') || lower.includes('mirage') || lower.includes('tectonic') || lower.includes('grapple') || lower.includes('stomp') || lower.includes('dive')) {
+  if (
+    lower.includes('abilità') ||
+    lower.includes('blink') ||
+    lower.includes('slam') ||
+    lower.includes('lance') ||
+    lower.includes('swap') ||
+    lower.includes('mirage') ||
+    lower.includes('tectonic') ||
+    lower.includes('grapple') ||
+    lower.includes('stomp') ||
+    lower.includes('dive')
+  ) {
     return 'log-entry--ability';
   }
   return '';
 }
 
 /**
- * HUD Tattico Cyber-Glass moderno:
- * - Top Bar: Best of 3 leggibile, Turno attivo e stato in tempo reale delle Bandiere
- * - Banner dinamici non invasivi al cambio turno e sui punti segnati
- * - Basso-Sinistra: Scheda Atleta con emblema vettoriale, anteprima 3D, barra HP segmentata e tooltip Passiva
- * - Basso-Centro: Barra Azioni Tattica `1-6` con icone SVG, bordo attivo pulsante e pill [ESC / Tasto DX] Annulla Azione
- * - Destra: Controlli rapidi (incluso Menu Principale), roster rapido, Ispettore Tattico e Log colorato
+ * HUD Tattico professionale da videogioco sci-fi/fantasy:
+ * - Top Scoreboard: broadcast header con gemme energetiche Best-of-3 e icone Bandiera dedicate
+ * - Cockpit Atleta (basso-sinistra): cornici sfaccettate, turntable 3D, barra HP a tacche con flash danno e stat SVG
+ * - Action Dock (basso-centro): console tattica sagomata, icone abilità uniche SVG, overlay Cooldown radiale e stato Azione Armata
+ * - Destra: controlli rapidi, roster diamante, ispettore tattico e log categorizzato
  */
 export class MatchHud {
   private readonly root: HTMLElement;
@@ -71,6 +88,9 @@ export class MatchHud {
   private hoveredCoord: GridCoord | null = null;
   private readonly portraitHost: HTMLElement;
   private portraitPreview: AthleteTurntablePreview | null = null;
+
+  private lastPortraitUnitId: string | null = null;
+  private lastPortraitHp = -1;
 
   private lastBannerPhase: GamePhase | null = null;
   private lastBannerKey = '';
@@ -126,7 +146,6 @@ export class MatchHud {
     `;
     this.bannerEl.style.display = 'flex';
 
-    // Reset animazione CSS
     void this.bannerEl.offsetWidth;
     this.bannerEl.classList.add('is-animate');
 
@@ -147,13 +166,14 @@ export class MatchHud {
       this.disposePortraitPreview();
       this.lastBannerPhase = state.phase;
       this.lastBannerKey = '';
+      this.lastPortraitUnitId = null;
+      this.lastPortraitHp = -1;
       if (this.bannerEl) {
         this.bannerEl.style.display = 'none';
       }
       return;
     }
 
-    // Banner dinamico su cambio turno o punto segnato
     const bannerKey = `${state.phase}-${state.roundNumber}-${state.turnNumber}-${state.scores.PLAYER}-${state.scores.AI}`;
     if (bannerKey !== this.lastBannerKey) {
       if (state.phase === 'PLAYER_TURN' && this.lastBannerPhase !== 'PLAYER_TURN') {
@@ -163,8 +183,8 @@ export class MatchHud {
       } else if (state.phase === 'ROUND_END' && this.lastBannerPhase !== 'ROUND_END') {
         const roundWinner = this.manager.getLastRoundWinner() ?? 'PLAYER';
         this.showBanner(
-          'TOUCHDOWN / CAPTURE!',
-          `PUNTO ${roundWinner === 'PLAYER' ? 'PLAYER' : 'IA'} · ${state.scores.PLAYER} - ${state.scores.AI}`,
+          'PUNTO ASSEGNATO',
+          `${roundWinner === 'PLAYER' ? 'PLAYER' : 'IA'} · ${state.scores.PLAYER} — ${state.scores.AI}`,
           'score',
         );
       }
@@ -177,11 +197,17 @@ export class MatchHud {
     const displayedUnit =
       state.phase === 'DEPLOYMENT' ? null : this.getDisplayedAthleteUnit();
 
+    const tookDamage = Boolean(
+      displayedUnit &&
+        this.lastPortraitUnitId === displayedUnit.id &&
+        displayedUnit.stats.hp < this.lastPortraitHp,
+    );
+
     const topBarHtml = this.renderTopBar();
     const leftHtml =
       state.phase === 'DEPLOYMENT'
         ? this.renderDeploymentPanel()
-        : this.renderAthleteCardBottomLeft(displayedUnit);
+        : this.renderAthleteCardBottomLeft(displayedUnit, tookDamage);
     const centerBarHtml =
       state.phase === 'DEPLOYMENT' ? '' : this.renderDuelystActionBar();
     const rightHtml = this.renderRightColumn();
@@ -194,6 +220,9 @@ export class MatchHud {
       <div class="hud-right-col">${rightHtml}</div>
       ${modalHtml}
     `;
+
+    this.lastPortraitUnitId = displayedUnit?.id ?? null;
+    this.lastPortraitHp = displayedUnit?.stats.hp ?? -1;
 
     this.syncPortraitPreview(displayedUnit);
     this.renderHoverInspectorOnly();
@@ -244,22 +273,25 @@ export class MatchHud {
     this.portraitHost.remove();
   }
 
-  private formatFlagStatus(flag: FlagState): { text: string; badgeClass: string } {
+  private formatFlagStatus(flag: FlagState): { text: string; badgeClass: string; iconSvg: string } {
     const state = this.manager.getState();
+    const iconSvg = getFlagStatusIconSvg(flag.status, 13);
     if (flag.status === 'AT_BASE') {
-      return { text: 'In Base', badgeClass: 'flag-pill--base' };
+      return { text: 'IN BASE', badgeClass: 'flag-pill--base', iconSvg };
     }
     if (flag.status === 'CARRIED' && flag.carrierUnitId) {
       const carrier = getUnitById(state.units, flag.carrierUnitId);
-      const shortName = carrier ? carrier.name.split(' ')[0] : 'Atleta';
+      const shortName = carrier?.name.split(' ')[0] ?? 'Atleta';
       return {
-        text: `Portata: ${shortName}`,
+        text: shortName.toUpperCase(),
         badgeClass: 'flag-pill--carried',
+        iconSvg,
       };
     }
     return {
-      text: `A Terra (${flag.position.x},${flag.position.z})`,
+      text: `TERRA ${flag.position.x},${flag.position.z}`,
       badgeClass: 'flag-pill--dropped',
+      iconSvg,
     };
   }
 
@@ -277,33 +309,35 @@ export class MatchHud {
     const pFlag = this.formatFlagStatus(state.flags.PLAYER);
     const aFlag = this.formatFlagStatus(state.flags.AI);
 
-    const renderPips = (score: number, cls: string) =>
+    const renderGems = (score: number, cls: string) =>
       [0, 1]
-        .map((idx) => `<span class="score-pip ${idx < score ? cls : ''}"></span>`)
+        .map((idx) => `<span class="score-gem ${idx < score ? `is-lit ${cls}` : ''}" aria-hidden="true"></span>`)
         .join('');
 
     return `
-      <header class="scoreboard-bar">
+      <header class="scoreboard-bar" role="banner">
+        <div class="scoreboard-bar__rail" aria-hidden="true"></div>
+
         <div class="scoreboard-team scoreboard-team--player">
           <div class="team-flag-status">
             <span class="team-tag">PLAYER</span>
-            <span class="flag-pill ${pFlag.badgeClass}">${getActionIconSvg('FLAG', 11)} ${escapeHtml(pFlag.text)}</span>
+            <span class="flag-pill ${pFlag.badgeClass}">${pFlag.iconSvg}<span>${escapeHtml(pFlag.text)}</span></span>
           </div>
-          <div class="score-pips">${renderPips(pScore, 'pip-player')}</div>
+          <div class="score-gems" aria-label="Punti Player ${pScore} su 2">${renderGems(pScore, 'gem-player')}</div>
           <strong class="team-score">${pScore}</strong>
         </div>
 
         <div class="scoreboard-center">
-          <div class="scoreboard-round">ROUND ${state.roundNumber} · TURNO ${state.turnNumber} · BEST OF 3</div>
-          <div class="core-hud__badge ${turnBadgeClass}">${phaseLabel(state.phase)}</div>
+          <div class="scoreboard-round">R${state.roundNumber} · T${state.turnNumber} · BO3</div>
+          <div class="scoreboard-phase ${turnBadgeClass}">${phaseLabel(state.phase)}</div>
         </div>
 
         <div class="scoreboard-team scoreboard-team--ai">
           <strong class="team-score">${aScore}</strong>
-          <div class="score-pips">${renderPips(aScore, 'pip-ai')}</div>
+          <div class="score-gems" aria-label="Punti IA ${aScore} su 2">${renderGems(aScore, 'gem-ai')}</div>
           <div class="team-flag-status team-flag-status--right">
             <span class="team-tag">IA</span>
-            <span class="flag-pill ${aFlag.badgeClass}">${getActionIconSvg('FLAG', 11)} ${escapeHtml(aFlag.text)}</span>
+            <span class="flag-pill ${aFlag.badgeClass}"><span>${escapeHtml(aFlag.text)}</span>${aFlag.iconSvg}</span>
           </div>
         </div>
       </header>
@@ -324,7 +358,7 @@ export class MatchHud {
         const accent = `#${def.accentColorHex.toString(16).padStart(6, '0')}`;
         return `
           <div class="bench-unit ${selected ? 'bench-unit--selected' : ''}" data-select-unit="${unit.id}" style="--unit-accent:${accent}">
-            <div class="bench-unit__icon" style="color:${accent}">${getRoleIconSvg(unit.role, 14)}</div>
+            <div class="bench-unit__icon" style="color:${accent}">${getRoleEmblemSvg(unit.role, 18)}</div>
             <div class="bench-unit__main">
               <div class="bench-unit__name">${escapeHtml(unit.name)}</div>
               <div class="bench-unit__sub">${escapeHtml(def.displayName)} · MOV ${unit.stats.mov} · FOR ${unit.stats.for} · AGI ${unit.stats.agi}</div>
@@ -332,8 +366,8 @@ export class MatchHud {
             <div class="bench-unit__right">
               ${
                 deployed
-                  ? `<span class="core-hud__badge badge--ok">(${unit.position.x}, ${unit.position.z})</span>
-                     <button type="button" class="hud-btn" data-undeploy-unit="${unit.id}" title="Riporta in panchina">×</button>`
+                  ? `<span class="core-hud__badge badge--ok">${unit.position.x},${unit.position.z}</span>
+                     <button type="button" class="hud-btn bench-remove-btn" data-undeploy-unit="${unit.id}" title="Riporta in panchina">${getActionIconSvg('CLOSE', 11)}</button>`
                   : `<span class="core-hud__badge badge--warn">Panchina</span>`
               }
             </div>
@@ -343,7 +377,8 @@ export class MatchHud {
       .join('');
 
     return `
-      <section class="hud-panel deploy-panel">
+      <section class="hud-panel hud-framed deploy-panel">
+        ${getCornerBracketsSvg('hud-corners-sm')}
         <div class="hud-panel__header">
           <h2>Schieramento (${placedCount}/${playerUnits.length})</h2>
         </div>
@@ -353,21 +388,22 @@ export class MatchHud {
         <div class="bench-list">${unitRows}</div>
         <div class="hud-panel__actions">
           <button type="button" class="hud-btn" data-deploy-action="auto">Auto-Schiera</button>
-          <button type="button" class="hud-btn hud-btn--primary" data-deploy-action="start" ${
+          <button type="button" class="hud-btn hud-btn--primary hud-btn--icon" data-deploy-action="start" ${
             allPlaced ? '' : 'disabled'
-          }>Inizia Round →</button>
+          }><span>Inizia Round</span>${getActionIconSvg('ARROW_RIGHT', 13)}</button>
         </div>
       </section>
     `;
   }
 
-  private renderAthleteCardBottomLeft(unit: UnitInstance | null): string {
+  private renderAthleteCardBottomLeft(unit: UnitInstance | null, tookDamage: boolean): string {
     const state = this.manager.getState();
 
     if (!unit) {
       return `
-        <section class="hud-panel bb-card bb-card--empty">
-          <div class="hud-help">Clicca un atleta sul campo per aprire la Scheda Atleta.</div>
+        <section class="hud-panel hud-framed bb-card bb-card--empty">
+          ${getCornerBracketsSvg('hud-corners-sm')}
+          <div class="hud-help">Clicca un atleta sul campo per aprire il Cockpit Tattico.</div>
         </section>
       `;
     }
@@ -386,12 +422,12 @@ export class MatchHud {
 
     let statusBadge = '<span class="core-hud__badge badge--ok">Pronto</span>';
     if (unit.koTimer > 0) {
-      statusBadge = `<span class="core-hud__badge badge--danger">KO (${unit.koTimer}T)</span>`;
+      statusBadge = `<span class="core-hud__badge badge--danger">${getActionIconSvg('KO', 10)} KO ${unit.koTimer}T</span>`;
     } else if (unit.isKnockedDown) {
-      statusBadge = '<span class="core-hud__badge badge--warn">Atterrato</span>';
+      statusBadge = `<span class="core-hud__badge badge--warn">${getActionIconSvg('KD', 10)} KD</span>`;
     } else if (unit.team === state.activeTeam) {
       if (this.manager.isUnitTurnDone(unit)) {
-        statusBadge = '<span class="core-hud__badge">Concluso</span>';
+        statusBadge = `<span class="core-hud__badge">${getActionIconSvg('CHECK', 10)} Fine</span>`;
       } else if (unit.hasMoved || unit.hasActed) {
         statusBadge = '<span class="core-hud__badge badge--warn">1 Azione</span>';
       }
@@ -400,27 +436,33 @@ export class MatchHud {
     }
 
     const segments = Math.min(unit.stats.maxHp, 18);
+    const filledSegments =
+      unit.stats.hp <= 0 ? 0 : Math.max(1, Math.round((unit.stats.hp / unit.stats.maxHp) * segments));
     const hpSegmentsHtml = Array.from({ length: segments }, (_, i) => {
-      const filled = i < unit.stats.hp;
+      const filled = i < filledSegments;
       return `<span class="hp-seg ${filled ? hpCls : 'hp-seg--empty'}"></span>`;
     }).join('');
 
     const teamBorderCls = unit.team === 'PLAYER' ? 'bb-card--player' : 'bb-card--ai';
 
     return `
-      <section class="hud-panel bb-card ${teamBorderCls}" style="--class-accent: ${accent}">
+      <section class="hud-panel hud-framed bb-card ${teamBorderCls} ${tookDamage ? 'is-damaged' : ''}" style="--class-accent: ${accent}">
+        ${getCornerBracketsSvg('hud-corners-sm')}
         <div class="bb-card__head">
           <div class="bb-card__portrait-3d" id="bb-card-portrait-slot" title="Anteprima 3D — trascina per ruotare">
-            <span class="bb-card__role-emblem" style="color:${accent};border-color:${accent}88">${getRoleIconSvg(unit.role, 12)}</span>
+            <span class="bb-card__role-emblem" style="color:${accent};border-color:${accent}99">${getRoleEmblemSvg(unit.role, 14)}</span>
           </div>
           <div class="bb-card__identity">
             <div class="bb-card__role-row">
               <span class="bb-card__role">${escapeHtml(unit.roleLabel || def.roleLabel)}</span>
-              ${unit.hasFlag ? '<span class="core-hud__badge badge--special">⚑ Flag</span>' : ''}
+              ${unit.hasFlag ? `<span class="core-hud__badge badge--gold">${getActionIconSvg('FLAG_CARRIED', 10)} Flag</span>` : ''}
               ${unit.ignoreTackleZones ? '<span class="core-hud__badge badge--ok">Mirage</span>' : ''}
             </div>
             <h3 class="bb-card__name">${escapeHtml(unit.name)}</h3>
-            <div class="bb-card__sub">${escapeHtml(def.displayName)} · Quota h=${unit.elevation}</div>
+            <div class="bb-card__sub">
+              <span>${escapeHtml(def.displayName)}</span>
+              <span class="bb-card__elev">${getActionIconSvg('ELEVATION', 11)} h${unit.elevation}</span>
+            </div>
           </div>
           <div class="bb-card__status">${statusBadge}</div>
         </div>
@@ -428,7 +470,7 @@ export class MatchHud {
         <div class="bb-card__hp-row">
           <div class="bb-card__hp-label">
             <span>INTEGRITÀ HP</span>
-            <strong>${unit.stats.hp} / ${unit.stats.maxHp}</strong>
+            <strong>${unit.stats.hp} <small>/ ${unit.stats.maxHp}</small></strong>
           </div>
           <div class="bb-hp-segmented" aria-label="HP ${unit.stats.hp} su ${unit.stats.maxHp}">
             ${hpSegmentsHtml}
@@ -436,17 +478,18 @@ export class MatchHud {
         </div>
 
         <div class="bb-stats-grid">
-          <div class="bb-stat"><span>MOV</span><strong>${effMov}</strong></div>
-          <div class="bb-stat"><span>FOR</span><strong>${effFor}</strong></div>
-          <div class="bb-stat"><span>AGI</span><strong>${unit.stats.agi}</strong></div>
-          <div class="bb-stat"><span>ARM</span><strong>${effArm}</strong></div>
+          <div class="bb-stat"><span>${getActionIconSvg('MOVE', 10)} MOV</span><strong>${effMov}</strong></div>
+          <div class="bb-stat"><span>${getActionIconSvg('BLOCK', 10)} FOR</span><strong>${effFor}</strong></div>
+          <div class="bb-stat"><span>${getActionIconSvg('DODGE_DIE', 10)} AGI</span><strong>${unit.stats.agi}</strong></div>
+          <div class="bb-stat"><span>${getActionIconSvg('SHIELD_ARM', 10)} ARM</span><strong>${effArm}</strong></div>
         </div>
 
         <div class="bb-passive-box" tabindex="0">
           <div class="bb-passive-box__title">
+            <span class="kit-icon kit-icon--passive">${getActionIconSvg('PASSIVE', 13)}</span>
             <span class="tag-passive">PASSIVA</span>
             <strong>${escapeHtml(passive.name)}</strong>
-            <span class="bb-passive-box__hint">ⓘ</span>
+            <span class="bb-passive-box__hint">${getActionIconSvg('INFO', 12)}</span>
           </div>
           <div class="bb-passive-tooltip">
             <strong>${escapeHtml(passive.name)}</strong>
@@ -468,7 +511,9 @@ export class MatchHud {
           ? 'Turno IA in corso — valutazione tattica...'
           : 'Seleziona un atleta Player attivo per i comandi.';
       return `
-        <div class="duelyst-bar duelyst-bar--waiting">
+        <div class="duelyst-bar duelyst-bar--waiting hud-framed">
+          ${getCornerBracketsSvg('hud-corners-sm')}
+          <span class="waiting-pulse">${getActionIconSvg('ORBIT', 15)}</span>
           <span>${waitMsg}</span>
         </div>
       `;
@@ -482,6 +527,8 @@ export class MatchHud {
 
     const ability = getUnitActiveAbility(unit);
     const cd = unit.cooldowns[ability.id] ?? 0;
+    const cdRatio = ability.cooldown > 0 ? Math.max(0, Math.min(1, cd / ability.cooldown)) : 0;
+    const cdDeg = Math.round(cdRatio * 360);
     const blockTargets = canAct ? this.manager.getValidBlockTargets(unit.id) : [];
     const abilityTargets = canAct && cd === 0 ? this.manager.getValidAbilityTargetsForUnit(unit.id) : [];
     const passTargets = canAct && unit.hasFlag ? this.manager.getValidPassTargets(unit.id) : [];
@@ -510,10 +557,11 @@ export class MatchHud {
       subcontrolsHtml = `
         <div class="cancel-action-pill-row">
           ${tectonicButtons}
-          <button type="button" class="cancel-action-pill" data-cancel-mode="true" title="Annulla azione in attesa">
-            <span class="cancel-action-pill__mode">${escapeHtml(modeNames[commandMode])}</span>
-            <kbd>ESC / Tasto DX</kbd>
-            <span class="cancel-action-pill__label">Annulla Azione</span>
+          <button type="button" class="cancel-action-pill" data-cancel-mode="true" title="Annulla azione armata">
+            <span class="cancel-action-pill__pulse" aria-hidden="true"></span>
+            <span class="cancel-action-pill__mode">${escapeHtml(modeNames[commandMode])} ARMATA</span>
+            <kbd>ESC / DX</kbd>
+            <span class="cancel-action-pill__icon">${getActionIconSvg('CANCEL', 13)}</span>
           </button>
         </div>
       `;
@@ -526,38 +574,46 @@ export class MatchHud {
       <div class="duelyst-bar-wrap">
         ${subcontrolsHtml}
         <div class="duelyst-bar">
+          <div class="duelyst-bar__rail" aria-hidden="true"></div>
+
           <button type="button" class="action-slot ${commandMode === 'MOVE' ? 'action-slot--active' : ''}" data-cmd-mode="MOVE" ${canMove ? '' : 'disabled'}>
             <span class="action-slot__key">1</span>
-            <span class="action-slot__icon">${getActionIconSvg('MOVE', 16)}</span>
+            <span class="action-slot__icon">${getActionIconSvg('MOVE', 22)}</span>
             <span class="action-slot__label">Muovi</span>
             <span class="action-slot__meta">${availMov} MOV</span>
           </button>
 
           <button type="button" class="action-slot ${commandMode === 'BLOCK' ? 'action-slot--active' : ''}" data-cmd-mode="BLOCK" ${canAct && blockTargets.length > 0 ? '' : 'disabled'}>
             <span class="action-slot__key">2</span>
-            <span class="action-slot__icon">${getActionIconSvg('BLOCK', 16)}</span>
+            <span class="action-slot__icon">${getActionIconSvg('BLOCK', 22)}</span>
             <span class="action-slot__label">Placca</span>
-            <span class="action-slot__meta">${blockTargets.length} bers.</span>
+            <span class="action-slot__meta">${blockTargets.length} BERS</span>
           </button>
 
           <button type="button" class="action-slot ${commandMode === 'PASS' ? 'action-slot--active' : ''}" data-cmd-mode="PASS" ${canAct && unit.hasFlag && passTargets.length > 0 ? '' : 'disabled'}>
             <span class="action-slot__key">3</span>
-            <span class="action-slot__icon">${getActionIconSvg('PASS', 16)}</span>
+            <span class="action-slot__icon">${getActionIconSvg('PASS', 22)}</span>
             <span class="action-slot__label">Passa</span>
-            <span class="action-slot__meta">${unit.hasFlag ? `${passTargets.length} ric.` : 'No Flag'}</span>
+            <span class="action-slot__meta">${unit.hasFlag ? `${passTargets.length} RIC` : 'NO FLAG'}</span>
           </button>
 
           <div class="action-slot-tooltip-wrap">
-            <button type="button" class="action-slot ${commandMode === 'ABILITY' ? 'action-slot--active' : ''}" data-cmd-mode="ABILITY" ${canAct && cd === 0 && abilityTargets.length > 0 ? '' : 'disabled'}>
+            <button type="button" class="action-slot action-slot--ability ${cd > 0 ? 'is-cooldown' : ''} ${commandMode === 'ABILITY' ? 'action-slot--active' : ''}" data-cmd-mode="ABILITY" ${canAct && cd === 0 && abilityTargets.length > 0 ? '' : 'disabled'}>
               <span class="action-slot__key">4</span>
-              <span class="action-slot__icon">${getActionIconSvg('ABILITY', 16)}</span>
+              <span class="action-slot__icon">${getAbilityIconSvg(ability.id, 24)}</span>
               <span class="action-slot__label">${escapeHtml(ability.name)}</span>
-              <span class="action-slot__meta">${cd > 0 ? `<span class="cd-badge">CD ${cd}</span>` : `${abilityTargets.length} bers.`}</span>
+              <span class="action-slot__meta">${cd > 0 ? `CD ${cd}` : `${abilityTargets.length} BERS`}</span>
+              ${
+                cd > 0
+                  ? `<span class="action-slot__cd-overlay" style="--cd-deg:${cdDeg}deg" aria-label="Cooldown ${cd} turni"><b>${cd}</b><small>CD</small></span>`
+                  : ''
+              }
             </button>
             <div class="ability-hover-tooltip">
               <div class="ability-hover-tooltip__head">
+                <span class="ability-hover-tooltip__icon">${getAbilityIconSvg(ability.id, 16)}</span>
                 <strong>${escapeHtml(ability.name)}</strong>
-                <span>CD ${ability.cooldown} · Raggio ${ability.range}</span>
+                <span>CD ${ability.cooldown} · R${ability.range}</span>
               </div>
               <p>${escapeHtml(ability.description)}</p>
             </div>
@@ -567,21 +623,21 @@ export class MatchHud {
             showStandup
               ? `<button type="button" class="action-slot action-slot--warn" data-unit-action="standup">
                    <span class="action-slot__key">5</span>
-                   <span class="action-slot__icon">${getActionIconSvg('STANDUP', 16)}</span>
+                   <span class="action-slot__icon">${getActionIconSvg('STANDUP', 22)}</span>
                    <span class="action-slot__label">Rialzati</span>
                    <span class="action-slot__meta">-2 MOV</span>
                  </button>`
               : `<button type="button" class="action-slot" data-unit-action="finish" ${doneDisabled ? 'disabled' : ''}>
                    <span class="action-slot__key">5</span>
-                   <span class="action-slot__icon">${getActionIconSvg('FINISH', 16)}</span>
-                   <span class="action-slot__label">Fine Attiv.</span>
-                   <span class="action-slot__meta">Chiudi</span>
+                   <span class="action-slot__icon">${getActionIconSvg('FINISH', 22)}</span>
+                   <span class="action-slot__label">Fine</span>
+                   <span class="action-slot__meta">CHIUDI</span>
                  </button>`
           }
 
           <button type="button" class="action-slot action-slot--sprint ${commandMode === 'SPRINT' ? 'action-slot--active' : ''}" data-cmd-mode="SPRINT" ${canAct ? '' : 'disabled'} title="Usa l'azione per ottenere +2 MOV extra">
             <span class="action-slot__key">6</span>
-            <span class="action-slot__icon">${getActionIconSvg('SPRINT', 16)}</span>
+            <span class="action-slot__icon">${getActionIconSvg('SPRINT', 22)}</span>
             <span class="action-slot__label">Scatto</span>
             <span class="action-slot__meta">${canAct ? `${sprintMov} MOV` : '+2 MOV'}</span>
           </button>
@@ -599,7 +655,8 @@ export class MatchHud {
       state.phase === 'DEPLOYMENT'
         ? ''
         : `
-      <section class="hud-panel hud-panel--compact">
+      <section class="hud-panel hud-framed hud-panel--compact">
+        ${getCornerBracketsSvg('hud-corners-sm')}
         <div class="hud-panel__header">
           <h2>Roster Player</h2>
           <span class="hud-help">${playerUnits.filter((u) => isUnitActive(u) && !this.manager.isUnitTurnDone(u)).length} pronti</span>
@@ -609,20 +666,20 @@ export class MatchHud {
             .map((u) => {
               const selected = state.selectedUnitId === u.id;
               const done = this.manager.isUnitTurnDone(u);
-              const badge =
-                u.koTimer > 0
-                  ? `KO(${u.koTimer})`
-                  : u.isKnockedDown
-                    ? 'KD'
-                    : done
-                      ? '✓'
-                      : u.hasFlag
-                        ? '⚑'
-                        : '●';
+              let badgeHtml = `<span class="qr-gem qr-gem--ready"></span>`;
+              if (u.koTimer > 0) {
+                badgeHtml = `<span class="qr-tag qr-tag--ko">KO${u.koTimer}</span>`;
+              } else if (u.isKnockedDown) {
+                badgeHtml = `<span class="qr-tag qr-tag--kd">KD</span>`;
+              } else if (done) {
+                badgeHtml = `<span class="qr-icon">${getActionIconSvg('CHECK', 10)}</span>`;
+              } else if (u.hasFlag) {
+                badgeHtml = `<span class="qr-icon qr-icon--flag">${getActionIconSvg('FLAG_CARRIED', 11)}</span>`;
+              }
               return `
                 <button type="button" class="quick-roster__pill ${selected ? 'is-selected' : ''} ${done ? 'is-done' : ''}" data-select-unit="${u.id}">
-                  <span>${escapeHtml(u.name.split(' ')[0] ?? u.name)}</span>
-                  <strong>${badge}</strong>
+                  <span class="qr-name">${escapeHtml(u.name.split(' ')[0] ?? u.name)}</span>
+                  ${badgeHtml}
                 </button>
               `;
             })
@@ -637,26 +694,29 @@ export class MatchHud {
       .join('');
 
     return `
-      <section class="hud-panel hud-controls-panel">
+      <section class="hud-panel hud-framed hud-controls-panel">
+        ${getCornerBracketsSvg('hud-corners-sm')}
         <div class="hud-controls-grid">
-          <button type="button" class="hud-btn ${this.gridVisible ? 'hud-btn--active' : ''}" data-hud-util="grid">Griglia (G)</button>
-          <button type="button" class="hud-btn" data-hud-util="camera">Reset Vista (C)</button>
-          <button type="button" class="hud-btn hud-btn--primary" data-turn-action="end-turn" ${isPlayerTurn ? '' : 'disabled'}>Termina Turno (Spazio)</button>
-          <button type="button" class="hud-btn" data-hud-util="menu">${getActionIconSvg('HOME', 12)} Menu</button>
-          <button type="button" class="hud-btn hud-btn--danger" data-hud-util="restart">Nuova Partita</button>
+          <button type="button" class="hud-btn hud-btn--icon ${this.gridVisible ? 'hud-btn--active' : ''}" data-hud-util="grid">${getActionIconSvg('GRID', 12)} <span>Griglia (G)</span></button>
+          <button type="button" class="hud-btn hud-btn--icon" data-hud-util="camera">${getActionIconSvg('CAMERA', 12)} <span>Vista (C)</span></button>
+          <button type="button" class="hud-btn hud-btn--primary hud-controls-span" data-turn-action="end-turn" ${isPlayerTurn ? '' : 'disabled'}>Termina Turno (Spazio)</button>
+          <button type="button" class="hud-btn hud-btn--icon" data-hud-util="menu">${getActionIconSvg('HOME', 12)} <span>Menu</span></button>
+          <button type="button" class="hud-btn hud-btn--danger hud-btn--icon" data-hud-util="restart">${getActionIconSvg('RESTART', 12)} <span>Riavvia</span></button>
         </div>
       </section>
 
       ${quickSquadHtml}
 
-      <section class="hud-panel hud-panel--compact">
+      <section class="hud-panel hud-framed hud-panel--compact">
+        ${getCornerBracketsSvg('hud-corners-sm')}
         <div class="hud-panel__header">
           <h2>Ispettore Tattico</h2>
         </div>
         <div id="hud-hover-inspector" class="hover-inspector">Passa il cursore sull’arena per dettagli.</div>
       </section>
 
-      <section class="hud-panel hud-log-panel">
+      <section class="hud-panel hud-framed hud-log-panel">
+        ${getCornerBracketsSvg('hud-corners-sm')}
         <div class="hud-panel__header">
           <h2>Log Tattico</h2>
         </div>
@@ -679,7 +739,7 @@ export class MatchHud {
     if (!tile) return;
 
     const lines: string[] = [
-      `<div>Casella <strong>(${tile.coord.x}, ${tile.coord.z})</strong> · Quota <strong>h=${tile.elevation}</strong>${
+      `<div class="insp-line">Casella <strong>(${tile.coord.x},${tile.coord.z})</strong> · ${getActionIconSvg('ELEVATION', 11)} <strong>h${tile.elevation}</strong>${
         tile.hasPillar ? ' · <span class="core-hud__badge badge--danger">Pilastro</span>' : ''
       }</div>`,
     ];
@@ -694,7 +754,7 @@ export class MatchHud {
     const hoveredUnit = getUnitAt(state.units, this.hoveredCoord);
     if (hoveredUnit) {
       lines.push(
-        `<div><strong>${escapeHtml(hoveredUnit.name)}</strong> (${hoveredUnit.team}) · HP ${hoveredUnit.stats.hp}/${hoveredUnit.stats.maxHp} · FOR ${getEffectiveFor(hoveredUnit, state.flags)} · AGI ${hoveredUnit.stats.agi} · ARM ${getEffectiveArm(hoveredUnit)}</div>`,
+        `<div><strong>${escapeHtml(hoveredUnit.name)}</strong> (${hoveredUnit.team}) · HP <b>${hoveredUnit.stats.hp}/${hoveredUnit.stats.maxHp}</b> · FOR <b>${getEffectiveFor(hoveredUnit, state.flags)}</b> · AGI <b>${hoveredUnit.stats.agi}</b> · ARM <b>${getEffectiveArm(hoveredUnit)}</b></div>`,
       );
     }
 
@@ -712,9 +772,9 @@ export class MatchHud {
         const prev = previewBlock(state.units, selected, hoveredUnit, state.flags);
         if (prev.valid) {
           lines.push(
-            `<div><span class="core-hud__badge badge--danger">Placcaggio</span> FOR ${prev.attackerEffectiveFor} vs ${prev.defenderEffectiveFor} · Danni <strong>${prev.expectedDamage}</strong> · Spinta ${prev.pushChancePercent}% · KD ${prev.knockdownChancePercent}%${
+            `<div><span class="core-hud__badge badge--danger">${getActionIconSvg('BLOCK', 10)} Placca</span> FOR ${prev.attackerEffectiveFor}v${prev.defenderEffectiveFor} · Danni <strong>${prev.expectedDamage}</strong> · Spinta ${prev.pushChancePercent}% · KD ${prev.knockdownChancePercent}%${
               prev.reactivePlatingReflectDamage > 0
-                ? ` · Riflesso -${prev.reactivePlatingReflectDamage} HP`
+                ? ` · Rifl -${prev.reactivePlatingReflectDamage} HP`
                 : ''
             }</div>`,
           );
@@ -725,7 +785,7 @@ export class MatchHud {
         });
         if (passEval.valid) {
           lines.push(
-            `<div><span class="core-hud__badge badge--ok">${passEval.isHandoff ? 'Handoff 100%' : `Passaggio ${passEval.chancePercent}%`}</span> ${passEval.breakdown.map(escapeHtml).join(' · ')}</div>`,
+            `<div><span class="core-hud__badge badge--ok">${getActionIconSvg('PASS', 10)} ${passEval.isHandoff ? 'Handoff 100%' : `Pass ${passEval.chancePercent}%`}</span> ${passEval.breakdown.map(escapeHtml).join(' · ')}</div>`,
           );
         }
       } else if ((mode === 'MOVE' || mode === 'SPRINT') && !hoveredUnit && !hoveredDecoy && !tile.hasPillar) {
@@ -739,7 +799,7 @@ export class MatchHud {
         );
         if (dodge.required) {
           lines.push(
-            `<div><span class="core-hud__badge badge--warn">Schivata ${dodge.chancePercent}%</span> ${dodge.breakdown.map(escapeHtml).join(' · ')}</div>`,
+            `<div><span class="core-hud__badge badge--warn">${getActionIconSvg('DODGE_DIE', 10)} Schivata ${dodge.chancePercent}%</span> ${dodge.breakdown.map(escapeHtml).join(' · ')}</div>`,
           );
         }
       }
@@ -754,13 +814,14 @@ export class MatchHud {
       const winner: TeamId = this.manager.getLastRoundWinner() ?? 'PLAYER';
       return `
         <div class="phase-modal-backdrop">
-          <div class="phase-modal">
+          <div class="phase-modal hud-framed">
+            ${getCornerBracketsSvg()}
             <div class="draft-kicker">ROUND ${state.roundNumber} COMPLETATO</div>
             <h2>Punto ${winner === 'PLAYER' ? 'PLAYER' : 'IA'}!</h2>
-            <p class="phase-modal__score">Punteggio: <strong>PLAYER ${state.scores.PLAYER} — ${state.scores.AI} IA</strong> (al meglio dei 3 punti)</p>
+            <p class="phase-modal__score">PLAYER <strong>${state.scores.PLAYER}</strong> — <strong>${state.scores.AI}</strong> IA</p>
             <p class="phase-modal__desc">HP, cooldown, unità KO e bandiere saranno ripristinati per il round successivo.</p>
             <div class="phase-modal__actions">
-              <button type="button" class="hud-btn hud-btn--primary" data-modal-action="next-round">Prepara Round ${state.roundNumber + 1} →</button>
+              <button type="button" class="hud-btn hud-btn--primary hud-btn--icon" data-modal-action="next-round"><span>Prepara Round ${state.roundNumber + 1}</span>${getActionIconSvg('ARROW_RIGHT', 14)}</button>
               <button type="button" class="hud-btn" data-modal-action="main-menu">Menu Principale</button>
             </div>
           </div>
@@ -772,10 +833,11 @@ export class MatchHud {
       const playerWon = state.winner === 'PLAYER';
       return `
         <div class="phase-modal-backdrop">
-          <div class="phase-modal ${playerWon ? 'phase-modal--victory' : 'phase-modal--defeat'}">
+          <div class="phase-modal hud-framed ${playerWon ? 'phase-modal--victory' : 'phase-modal--defeat'}">
+            ${getCornerBracketsSvg()}
             <div class="draft-kicker">FINE PARTITA // BEST OF 3</div>
             <h2>${playerWon ? 'VITTORIA!' : 'SCONFITTA'}</h2>
-            <p class="phase-modal__score">Risultato Finale: <strong>PLAYER ${state.scores.PLAYER} — ${state.scores.AI} IA</strong></p>
+            <p class="phase-modal__score">PLAYER <strong>${state.scores.PLAYER}</strong> — <strong>${state.scores.AI}</strong> IA</p>
             <p class="phase-modal__desc">${
               playerWon
                 ? 'La tua squadra ha dominato la cyber-arena conquistando 2 punti!'
