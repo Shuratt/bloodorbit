@@ -3,12 +3,14 @@ import './style.css';
 import { AITurnController } from './ai';
 import {
   ArenaView,
+  type DisplacementPreviewEntry,
   type ReachableTileInfo,
   coordKey,
   findPath,
   getDeployableTiles,
   getTile,
   gridToWorld,
+  hasLineOfSight,
 } from './board';
 import { RaycasterManager, SceneManager } from './core';
 import { VFXManager } from './vfx';
@@ -26,11 +28,18 @@ import {
 } from './entities';
 import {
   buildOccupiedCoordsSet,
+  evaluateFlagPass,
+  getEffectiveFor,
+  getTackleZoneTiles,
   getUnitAt,
   getUnitById,
   hasPassive,
   isUnitOnField,
+  previewAbility,
+  previewBlock,
+  previewPush,
 } from './rules';
+import { getUnitActiveAbility } from './entities';
 import { type MatchAnimationEvent, MatchManager } from './state';
 import type { GridCoord, TeamId } from './types/game';
 import { DraftOverlay, MainMenuOverlay, MatchHud, WorldOverlays } from './ui';
@@ -145,9 +154,17 @@ function bootstrap(): () => void {
   const mainMenuOverlay = new MainMenuOverlay(app, manager);
   const draftOverlay = new DraftOverlay(app, manager);
   const worldOverlays = new WorldOverlays(app, manager, sceneManager.camera);
+  let tackleZonesVisible = false;
+  const toggleTackleZones = (): void => {
+    tackleZonesVisible = !tackleZonesVisible;
+    matchHud.setTackleZonesVisible(tackleZonesVisible);
+    syncBoardHighlights();
+  };
+
   const matchHud = new MatchHud(app, manager, {
     onToggleGrid: () => arenaView.toggleGrid(),
     onResetCamera: () => sceneManager.resetCamera(),
+    onToggleTackleZones: toggleTackleZones,
   });
 
   // Diorama 3D vivo per la schermata MAIN_MENU (atleti in posa + particelle fluttuanti)
@@ -368,6 +385,8 @@ function bootstrap(): () => void {
     arenaView.clearHighlights();
     arenaView.setPathPreview(null, null);
     arenaView.setLineOfSightPreview(null, null, true);
+    arenaView.setDisplacementPreviews(null);
+    arenaView.setTectonicPreview(null);
     reachableMap = new Map();
 
     if (state.phase === 'DEPLOYMENT') {
@@ -443,6 +462,11 @@ function bootstrap(): () => void {
       arenaView.setHighlights('JUMP', jumpCoords);
       arenaView.setHighlights('WARP', warpCoords);
       arenaView.setHighlights('MOVE_FALL', fallCoords);
+
+      if (tackleZonesVisible) {
+        const tzCoords = getTackleZoneTiles(state.board, state.units, 'AI', state.decoys);
+        arenaView.setHighlights('TACKLE_ZONE', tzCoords);
+      }
     }
     // In modalità 'DEFAULT' (stato neutro di attesa comando), viene mostrato solo 'ORIGIN'.
 
@@ -451,28 +475,210 @@ function bootstrap(): () => void {
 
   const updateHoverPathPreview = (): void => {
     const state = manager.getState();
+    arenaView.setLineOfSightPreview(null, null, true);
+    arenaView.setDisplacementPreviews(null);
+    arenaView.setTectonicPreview(null);
+
     if (state.phase !== 'PLAYER_TURN' || !hoveredCoord) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, null);
+      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
     const selected = state.selectedUnitId
       ? getUnitById(state.units, state.selectedUnitId)
       : null;
-    if (!selected || selected.team !== 'PLAYER') {
+    if (!selected || selected.team !== 'PLAYER' || !isUnitOnField(selected)) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
+      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
     const mode = manager.getCommandMode();
+    const hoveredUnit = getUnitAt(state.units, hoveredCoord);
+
+    // 1. Anteprima 3D BLOCK (spinta, caduta, plasma, crush, KO, Heavy Chassis)
+    if (mode === 'BLOCK' && hoveredUnit && hoveredUnit.team === 'AI') {
+      arenaView.setPathPreview(null, null);
+      const blkPrev = previewBlock(state.units, selected, hoveredUnit, state.flags);
+      if (blkPrev.valid) {
+        const simDef = {
+          ...hoveredUnit,
+          stats: {
+            ...hoveredUnit.stats,
+            hp: Math.max(0, hoveredUnit.stats.hp - blkPrev.expectedDamage),
+          },
+        };
+        const pushPrev =
+          simDef.stats.hp > 0
+            ? previewPush(state.board, state.units, selected.position, simDef, {
+                stepsCount: 1,
+                attackerEffectiveFor: getEffectiveFor(selected, state.flags),
+                decoys: state.decoys,
+                flags: state.flags,
+              })
+            : null;
+        const totalDmg =
+          blkPrev.expectedDamage +
+          (pushPrev ? pushPrev.fallDamage + pushPrev.crushDamage + pushPrev.plasmaDamage : 0);
+        const willKO = totalDmg >= hoveredUnit.stats.hp;
+
+        let severity: DisplacementPreviewEntry['severity'] = 'safe';
+        if (blkPrev.heavyChassisBlocksPush) severity = 'blocked';
+        else if (willKO) severity = 'ko';
+        else if (pushPrev && pushPrev.plasmaDamage > 0) severity = 'hazard';
+        else if (pushPrev && (pushPrev.fallDamage > 0 || pushPrev.crushDamage > 0)) severity = 'warn';
+
+        const destCoord =
+          pushPrev && pushPrev.stepsCompleted > 0 ? pushPrev.finalCoord : hoveredUnit.position;
+        arenaView.setDisplacementPreviews([
+          {
+            from: hoveredUnit.position,
+            to: destCoord,
+            kind: blkPrev.heavyChassisBlocksPush ? 'BLOCKED' : 'PUSH',
+            severity,
+          },
+        ]);
+      }
+      worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
+      matchHud.setHoveredInfo(hoveredCoord, null);
+      return;
+    }
+
+    // 2. Anteprima 3D PASS (Linea di Vista)
+    if (mode === 'PASS' && hoveredUnit && hoveredUnit.team === 'PLAYER' && hoveredUnit.id !== selected.id) {
+      arenaView.setPathPreview(null, null);
+      const passEval = evaluateFlagPass(state.board, state.units, selected, hoveredUnit, {
+        decoys: state.decoys,
+      });
+      const clearLoS =
+        passEval.isHandoff || hasLineOfSight(state.board, selected.position, hoveredUnit.position);
+      arenaView.setLineOfSightPreview(selected.position, hoveredUnit.position, clearLoS);
+      worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
+      matchHud.setHoveredInfo(hoveredCoord, null);
+      return;
+    }
+
+    // 3. Anteprima 3D ABILITY (LoS, spinte/pull multiple, balzi, Tectonic Holo-Block)
+    if (mode === 'ABILITY') {
+      arenaView.setPathPreview(null, null);
+      const ability = getUnitActiveAbility(selected);
+      const abPrev = previewAbility(state.board, state.units, state.flags, selected, {
+        targetCoord: hoveredCoord,
+        targetUnit: hoveredUnit,
+        tectonicMode: manager.getTectonicMode(),
+        decoys: state.decoys,
+      });
+
+      const needsLoS =
+        ability.id === 'mag_cannon_pass' ||
+        ability.id === 'gravity_grapple' ||
+        ability.id === 'photon_lance' ||
+        ability.id === 'phase_swap';
+
+      if (needsLoS && hoveredUnit && hoveredUnit.id !== selected.id) {
+        const clearLoS = hasLineOfSight(state.board, selected.position, hoveredUnit.position);
+        arenaView.setLineOfSightPreview(selected.position, hoveredUnit.position, clearLoS);
+      }
+
+      if (abPrev.valid) {
+        if (abPrev.abilityId === 'tectonic_holo_block' && abPrev.resultingElevation !== undefined) {
+          arenaView.setTectonicPreview({
+            coord: hoveredCoord,
+            mode: abPrev.tectonicMode ?? manager.getTectonicMode(),
+            resultingElevation: abPrev.resultingElevation,
+          });
+        } else if (abPrev.abilityId === 'seismic_stomp' || abPrev.abilityId === 'hydraulic_slam' || abPrev.abilityId === 'photon_lance') {
+          const entries: DisplacementPreviewEntry[] = abPrev.targets.map((tp) => {
+            let severity: DisplacementPreviewEntry['severity'] = 'safe';
+            if (tp.heavyChassisBlocked) severity = 'blocked';
+            else if (tp.willKO) severity = 'ko';
+            else if (tp.plasmaDamage > 0) severity = 'hazard';
+            else if (tp.fallDamage > 0 || tp.crushDamage > 0) severity = 'warn';
+            return {
+              from: tp.originCoord,
+              to: tp.pushedTo ?? tp.originCoord,
+              kind: tp.heavyChassisBlocked ? 'BLOCKED' : 'PUSH',
+              severity,
+            };
+          });
+          arenaView.setDisplacementPreviews(entries);
+        } else if (abPrev.abilityId === 'gravity_grapple') {
+          const tp = abPrev.targets[0];
+          if (tp) {
+            const severity: DisplacementPreviewEntry['severity'] = tp.heavyChassisBlocked
+              ? 'blocked'
+              : tp.willKO
+                ? 'ko'
+                : tp.plasmaDamage > 0
+                  ? 'hazard'
+                  : tp.fallDamage > 0
+                    ? 'warn'
+                    : 'safe';
+            arenaView.setDisplacementPreviews([
+              {
+                from: tp.originCoord,
+                to: tp.pushedTo ?? tp.originCoord,
+                kind: tp.heavyChassisBlocked ? 'BLOCKED' : 'PULL',
+                severity,
+              },
+            ]);
+          }
+        } else if (abPrev.abilityId === 'sky_dive_tackle' && abPrev.landingCoord) {
+          arenaView.setDisplacementPreviews([
+            {
+              from: selected.position,
+              to: abPrev.landingCoord,
+              kind: 'LEAP',
+              severity: abPrev.casterPlasmaDamage > 0 ? 'hazard' : abPrev.willKO ? 'ko' : 'safe',
+              arc: true,
+            },
+          ]);
+        } else if (abPrev.abilityId === 'blink_skate' && abPrev.landingCoord) {
+          arenaView.setDisplacementPreviews([
+            {
+              from: selected.position,
+              to: abPrev.landingCoord,
+              kind: 'LEAP',
+              severity: abPrev.casterPlasmaDamage > 0 ? 'hazard' : 'safe',
+              arc: true,
+            },
+          ]);
+        } else if (abPrev.abilityId === 'phase_swap' && abPrev.landingCoord && abPrev.pushedTo) {
+          arenaView.setDisplacementPreviews([
+            {
+              from: selected.position,
+              to: abPrev.landingCoord,
+              kind: 'PULL',
+              severity: abPrev.casterPlasmaDamage > 0 ? 'hazard' : 'safe',
+              arc: true,
+            },
+            {
+              from: abPrev.landingCoord,
+              to: abPrev.pushedTo,
+              kind: 'LEAP',
+              severity: abPrev.plasmaDamage > 0 ? 'hazard' : 'safe',
+              arc: true,
+            },
+          ]);
+        }
+      }
+
+      worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
+      matchHud.setHoveredInfo(hoveredCoord, null);
+      return;
+    }
+
+    // 4. Anteprima 3D MOVE / SPRINT (percorso A* effettivo)
     const canPreviewMove =
       (mode === 'MOVE' && manager.canUnitMove(selected.id)) ||
       (mode === 'SPRINT' && manager.canUnitAct(selected.id));
     if (!canPreviewMove) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
+      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -480,6 +686,7 @@ function bootstrap(): () => void {
     if (!info) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
+      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -494,6 +701,7 @@ function bootstrap(): () => void {
     const steps = pathRes?.path ?? info.path;
     arenaView.setPathPreview(selected.position, steps);
     worldOverlays.setHoveredInfo(hoveredCoord, steps, selected);
+    matchHud.setHoveredInfo(hoveredCoord, steps);
   };
 
   const handleStateChanged = (): void => {
@@ -869,7 +1077,6 @@ function bootstrap(): () => void {
 
     hoveredCoord = nextCoord;
     arenaView.setHoveredCoord(nextCoord);
-    matchHud.setHoveredCoord(nextCoord);
     updateHoverPathPreview();
   });
 
@@ -1004,6 +1211,11 @@ function bootstrap(): () => void {
     const state = manager.getState();
     if (state.phase !== 'PLAYER_TURN') return;
 
+    if (event.key === 't' || event.key === 'T') {
+      toggleTackleZones();
+      return;
+    }
+
     if (event.key === 'Escape') {
       if (manager.getCommandMode() !== 'DEFAULT') {
         event.preventDefault();
@@ -1037,12 +1249,17 @@ function bootstrap(): () => void {
       manager.getValidPassTargets(selected.id).length > 0
     ) {
       manager.toggleCommandMode('PASS');
-    } else if (
-      event.key === '4' &&
-      manager.canUnitAct(selected.id) &&
-      manager.getValidAbilityTargetsForUnit(selected.id).length > 0
-    ) {
-      manager.toggleCommandMode('ABILITY');
+    } else if (event.key === '4') {
+      const ability = getUnitActiveAbility(selected);
+      const cd = selected.cooldowns[ability.id] ?? 0;
+      if (cd > 0) {
+        matchHud.notifyAbilityCooldown(cd, ability.name);
+      } else if (
+        manager.canUnitAct(selected.id) &&
+        manager.getValidAbilityTargetsForUnit(selected.id).length > 0
+      ) {
+        manager.toggleCommandMode('ABILITY');
+      }
     } else if (event.key === '5') {
       if (selected.isKnockedDown && !selected.hasMoved) {
         manager.standUp(selected.id);

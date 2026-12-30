@@ -5,6 +5,14 @@ export { MainMenuOverlay } from './MainMenuOverlay';
 export { MatchHud } from './MatchHud';
 export { WorldOverlays } from './WorldOverlays';
 export {
+  isActionCommandMode,
+  isCodexTab,
+  isDraftRoleFilter,
+  isTectonicMode,
+  splitAthleteName,
+} from './formatters';
+export type { CodexTabId, DraftRoleFilter } from './formatters';
+export {
   escapeHtml,
   getAbilityIconSvg,
   getActionIconSvg,

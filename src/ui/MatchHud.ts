@@ -1,8 +1,8 @@
-import { SPECIAL_ZONE_SPECS, getTile } from '../board';
+import { SPECIAL_ZONE_SPECS, type PathStep, getTile } from '../board';
 import { getClassDefinition, getUnitActiveAbility, getUnitPassive } from '../entities';
 import {
-  calculateDodgeChance,
   evaluateFlagPass,
+  evaluatePathDodgeProfile,
   getDecoyAt,
   getEffectiveArm,
   getEffectiveFor,
@@ -10,11 +10,14 @@ import {
   getUnitById,
   isUnitActive,
   isUnitOnField,
+  previewAbility,
   previewBlock,
+  previewPush,
 } from '../rules';
 import type { MatchManager, PlayerCommandMode } from '../state';
 import type { FlagState, GamePhase, GridCoord, TeamId, UnitInstance } from '../types/game';
 import { AthleteTurntablePreview } from './AthleteTurntablePreview';
+import { isActionCommandMode, isTectonicMode } from './formatters';
 import {
   escapeHtml,
   getAbilityIconSvg,
@@ -84,8 +87,11 @@ export class MatchHud {
   private readonly manager: MatchManager;
   private readonly onToggleGrid: () => void;
   private readonly onResetCamera: () => void;
+  private readonly onToggleTackleZones: () => void;
   private gridVisible = true;
+  private tackleZonesVisible = false;
   private hoveredCoord: GridCoord | null = null;
+  private hoveredPathSteps: PathStep[] | null = null;
   private readonly portraitHost: HTMLElement;
   private portraitPreview: AthleteTurntablePreview | null = null;
 
@@ -96,15 +102,21 @@ export class MatchHud {
   private lastBannerKey = '';
   private bannerEl: HTMLElement | null = null;
   private bannerTimer: number | null = null;
+  private cdToastTimer: number | null = null;
 
   constructor(
     container: HTMLElement,
     manager: MatchManager,
-    callbacks: { onToggleGrid: () => void; onResetCamera: () => void },
+    callbacks: {
+      onToggleGrid: () => void;
+      onResetCamera: () => void;
+      onToggleTackleZones: () => void;
+    },
   ) {
     this.manager = manager;
     this.onToggleGrid = callbacks.onToggleGrid;
     this.onResetCamera = callbacks.onResetCamera;
+    this.onToggleTackleZones = callbacks.onToggleTackleZones;
 
     this.root = document.createElement('div');
     this.root.className = 'match-hud-layer';
@@ -127,9 +139,47 @@ export class MatchHud {
     this.render();
   }
 
+  public setTackleZonesVisible(visible: boolean): void {
+    this.tackleZonesVisible = visible;
+    const btn = this.root.querySelector<HTMLElement>('[data-hud-util="tackle-zones"]');
+    if (btn) {
+      btn.classList.toggle('hud-btn--tz-active', visible);
+    }
+  }
+
   public setHoveredCoord(coord: GridCoord | null): void {
     this.hoveredCoord = coord ? { ...coord } : null;
+    if (!coord) this.hoveredPathSteps = null;
     this.renderHoverInspectorOnly();
+  }
+
+  public setHoveredInfo(coord: GridCoord | null, pathSteps: PathStep[] | null): void {
+    this.hoveredCoord = coord ? { ...coord } : null;
+    this.hoveredPathSteps = pathSteps;
+    this.renderHoverInspectorOnly();
+  }
+
+  public notifyAbilityCooldown(cooldownTurns: number, abilityName: string): void {
+    const slot = this.root.querySelector<HTMLElement>('.action-slot--ability');
+    if (slot) {
+      slot.classList.remove('is-cd-denied');
+      window.requestAnimationFrame(() => {
+        slot.classList.add('is-cd-denied');
+      });
+    }
+    const toast = this.root.querySelector<HTMLElement>('#hud-cd-toast');
+    if (toast) {
+      toast.textContent = `${abilityName} in cooldown (${cooldownTurns} ${cooldownTurns === 1 ? 'turno' : 'turni'})`;
+      toast.classList.add('is-visible');
+    }
+    if (this.cdToastTimer !== null) {
+      window.clearTimeout(this.cdToastTimer);
+    }
+    this.cdToastTimer = window.setTimeout(() => {
+      this.cdToastTimer = null;
+      this.root.querySelector<HTMLElement>('#hud-cd-toast')?.classList.remove('is-visible');
+      this.root.querySelector<HTMLElement>('.action-slot--ability')?.classList.remove('is-cd-denied');
+    }, 1250);
   }
 
   public showBanner(title: string, subtitle: string, variant: 'player' | 'ai' | 'score'): void {
@@ -192,6 +242,9 @@ export class MatchHud {
       this.lastBannerKey = bannerKey;
     }
 
+    const prevLogEl = this.root.querySelector<HTMLElement>('.tactical-log');
+    const prevLogScrollTop = prevLogEl ? prevLogEl.scrollTop : 0;
+
     this.portraitHost.remove();
 
     const displayedUnit =
@@ -220,6 +273,11 @@ export class MatchHud {
       <div class="hud-right-col">${rightHtml}</div>
       ${modalHtml}
     `;
+
+    const nextLogEl = this.root.querySelector<HTMLElement>('.tactical-log');
+    if (nextLogEl && prevLogScrollTop > 0) {
+      nextLogEl.scrollTop = prevLogScrollTop;
+    }
 
     this.lastPortraitUnitId = displayedUnit?.id ?? null;
     this.lastPortraitHp = displayedUnit?.stats.hp ?? -1;
@@ -572,6 +630,7 @@ export class MatchHud {
 
     return `
       <div class="duelyst-bar-wrap">
+        <div id="hud-cd-toast" class="hud-cd-toast" role="status" aria-live="polite"></div>
         ${subcontrolsHtml}
         <div class="duelyst-bar">
           <div class="duelyst-bar__rail" aria-hidden="true"></div>
@@ -699,6 +758,7 @@ export class MatchHud {
         <div class="hud-controls-grid">
           <button type="button" class="hud-btn hud-btn--icon ${this.gridVisible ? 'hud-btn--active' : ''}" data-hud-util="grid">${getActionIconSvg('GRID', 12)} <span>Griglia (G)</span></button>
           <button type="button" class="hud-btn hud-btn--icon" data-hud-util="camera">${getActionIconSvg('CAMERA', 12)} <span>Vista (C)</span></button>
+          <button type="button" class="hud-btn hud-btn--icon hud-controls-span hud-btn--tz ${this.tackleZonesVisible ? 'hud-btn--tz-active' : ''}" data-hud-util="tackle-zones" title="Evidenzia le zone di placcaggio nemiche in Muovi/Scatto">${getActionIconSvg('DODGE_DIE', 12)} <span>Tackle Zones (T)</span></button>
           <button type="button" class="hud-btn hud-btn--primary hud-controls-span" data-turn-action="end-turn" ${isPlayerTurn ? '' : 'disabled'}>Termina Turno (Spazio)</button>
           <button type="button" class="hud-btn hud-btn--icon" data-hud-util="menu">${getActionIconSvg('HOME', 12)} <span>Menu</span></button>
           <button type="button" class="hud-btn hud-btn--danger hud-btn--icon" data-hud-util="restart">${getActionIconSvg('RESTART', 12)} <span>Riavvia</span></button>
@@ -771,8 +831,38 @@ export class MatchHud {
       if (mode === 'BLOCK' && hoveredUnit && hoveredUnit.team === 'AI') {
         const prev = previewBlock(state.units, selected, hoveredUnit, state.flags);
         if (prev.valid) {
+          const simDef: UnitInstance = {
+            ...hoveredUnit,
+            stats: { ...hoveredUnit.stats, hp: Math.max(0, hoveredUnit.stats.hp - prev.expectedDamage) },
+          };
+          const pushPrev =
+            simDef.stats.hp > 0
+              ? previewPush(state.board, state.units, selected.position, simDef, {
+                  stepsCount: 1,
+                  attackerEffectiveFor: getEffectiveFor(selected, state.flags),
+                  decoys: state.decoys,
+                  flags: state.flags,
+                })
+              : null;
+          const hazardParts: string[] = [];
+          if (pushPrev) {
+            if (pushPrev.fallDamage > 0) hazardParts.push(`Caduta -${pushPrev.fallDamage}`);
+            if (pushPrev.plasmaDamage > 0) hazardParts.push(`Plasma -${pushPrev.plasmaDamage}`);
+            if (pushPrev.crushDamage > 0) hazardParts.push(`Impatto -${pushPrev.crushDamage}`);
+          }
+          const totalDmg =
+            prev.expectedDamage +
+            (pushPrev ? pushPrev.fallDamage + pushPrev.crushDamage + pushPrev.plasmaDamage : 0);
+          const willKO = totalDmg >= hoveredUnit.stats.hp;
+          const pushLabel = prev.heavyChassisBlocksPush
+            ? 'Heavy Chassis (no spinta)'
+            : pushPrev && pushPrev.stepsCompleted > 0
+              ? `-> (${pushPrev.finalCoord.x},${pushPrev.finalCoord.z})`
+              : `Spinta ${prev.pushChancePercent}%`;
           lines.push(
-            `<div><span class="core-hud__badge badge--danger">${getActionIconSvg('BLOCK', 10)} Placca</span> FOR ${prev.attackerEffectiveFor}v${prev.defenderEffectiveFor} · Danni <strong>${prev.expectedDamage}</strong> · Spinta ${prev.pushChancePercent}% · KD ${prev.knockdownChancePercent}%${
+            `<div><span class="core-hud__badge badge--danger">${getActionIconSvg('BLOCK', 10)} Placca${willKO ? ' · KO!' : ''}</span> FOR ${prev.attackerEffectiveFor}v${prev.defenderEffectiveFor} · Danni <strong>${totalDmg}</strong> · KD ${prev.knockdownChancePercent}% · ${pushLabel}${
+              hazardParts.length > 0 ? ` · ${hazardParts.join(' · ')}` : ''
+            }${
               prev.reactivePlatingReflectDamage > 0
                 ? ` · Rifl -${prev.reactivePlatingReflectDamage} HP`
                 : ''
@@ -785,21 +875,91 @@ export class MatchHud {
         });
         if (passEval.valid) {
           lines.push(
-            `<div><span class="core-hud__badge badge--ok">${getActionIconSvg('PASS', 10)} ${passEval.isHandoff ? 'Handoff 100%' : `Pass ${passEval.chancePercent}%`}</span> ${passEval.breakdown.map(escapeHtml).join(' · ')}</div>`,
+            `<div><span class="core-hud__badge badge--ok">${getActionIconSvg('PASS', 10)} ${passEval.isHandoff ? 'Handoff 100%' : `Pass ${passEval.chancePercent}%`}</span> LoS ok · ${passEval.breakdown.map(escapeHtml).join(' · ')}</div>`,
+          );
+        } else if (passEval.reason) {
+          lines.push(
+            `<div><span class="core-hud__badge badge--danger">${getActionIconSvg('PASS', 10)} Non valido</span> ${escapeHtml(passEval.reason)}</div>`,
           );
         }
-      } else if ((mode === 'MOVE' || mode === 'SPRINT') && !hoveredUnit && !hoveredDecoy && !tile.hasPillar) {
-        const dodge = calculateDodgeChance(
+      } else if (mode === 'ABILITY') {
+        const abPrev = previewAbility(state.board, state.units, state.flags, selected, {
+          targetCoord: this.hoveredCoord,
+          targetUnit: hoveredUnit,
+          tectonicMode: this.manager.getTectonicMode(),
+          decoys: state.decoys,
+        });
+        if (abPrev.valid) {
+          const details: string[] = [];
+          if (abPrev.requiresLineOfSight) {
+            details.push(abPrev.hasLineOfSight ? 'LoS ok' : 'LoS ostruita');
+          }
+          if (abPrev.abilityId === 'mag_cannon_pass' && abPrev.passEvaluation) {
+            details.push(`Prob. ${abPrev.passEvaluation.chancePercent}%`);
+            details.push(...abPrev.passEvaluation.breakdown.map(escapeHtml));
+          } else if (abPrev.abilityId === 'tectonic_holo_block') {
+            details.push(
+              abPrev.createsBarrier
+                ? `Barriera ${abPrev.durationTurns ?? 2}T`
+                : `Quota h${abPrev.resultingElevation}`,
+            );
+            if (abPrev.specialZoneWarning) details.push(escapeHtml(abPrev.specialZoneWarning));
+          } else if (abPrev.abilityId === 'phase_swap') {
+            details.push(abPrev.swapsWithAlly ? '+1 ARM (1T)' : 'Swap nemico');
+            if (abPrev.casterPlasmaDamage > 0) details.push(`Tu: Plasma -${abPrev.casterPlasmaDamage}`);
+            if (abPrev.plasmaDamage > 0) details.push(`Bers: Plasma -${abPrev.plasmaDamage}`);
+          } else if (abPrev.abilityId === 'blink_skate') {
+            details.push(`Atterr. h${abPrev.landingElevation}`);
+            details.push('Ignora TZ');
+            if (abPrev.casterPlasmaDamage > 0) details.push(`Plasma -${abPrev.casterPlasmaDamage}`);
+          } else if (abPrev.abilityId === 'mirage_decoy') {
+            details.push('Ignora TZ · Esca 1T');
+          } else if (abPrev.abilityId === 'seismic_stomp') {
+            details.push(`${abPrev.targets.length} nemici`);
+            details.push(`Tot ${abPrev.totalDamage} DMG`);
+            if (abPrev.willKO) details.push('KO!');
+            if (abPrev.heavyChassisBlocked) details.push('Heavy Chassis');
+          } else {
+            if (abPrev.totalDamage > 0) details.push(`${abPrev.totalDamage} DMG`);
+            if (abPrev.willKO) details.push('KO!');
+            if (abPrev.appliesKnockdown) details.push('Knockdown');
+            if (abPrev.forcesFlagDrop) details.push('Caduta bandiera');
+            if (abPrev.movPenalty > 0) details.push(`-${abPrev.movPenalty} MOV`);
+            if (abPrev.fallDamage > 0) details.push(`Caduta -${abPrev.fallDamage}`);
+            if (abPrev.plasmaDamage > 0) details.push(`Plasma -${abPrev.plasmaDamage}`);
+            if (abPrev.crushDamage > 0) details.push(`Impatto -${abPrev.crushDamage}`);
+            if (abPrev.heavyChassisBlocked) details.push('Heavy Chassis');
+            if (abPrev.reactivePlatingReflectDamage > 0) details.push(`Rifl -${abPrev.reactivePlatingReflectDamage}`);
+            if (abPrev.pushedTo) details.push(`-> (${abPrev.pushedTo.x},${abPrev.pushedTo.z})`);
+            if (abPrev.landingCoord && abPrev.abilityId === 'sky_dive_tackle') {
+              details.push(`Atterr. (${abPrev.landingCoord.x},${abPrev.landingCoord.z})`);
+            }
+            if (abPrev.casterPlasmaDamage > 0) details.push(`Tu: Plasma -${abPrev.casterPlasmaDamage}`);
+          }
+          lines.push(
+            `<div><span class="core-hud__badge ${abPrev.willKO ? 'badge--danger' : 'badge--special'}">${getAbilityIconSvg(abPrev.abilityId, 11)} ${escapeHtml(abPrev.abilityName)}</span> ${details.join(' · ')}</div>`,
+          );
+        }
+      } else if (
+        (mode === 'MOVE' || mode === 'SPRINT') &&
+        this.hoveredPathSteps &&
+        this.hoveredPathSteps.length > 0
+      ) {
+        const dodgeProfile = evaluatePathDodgeProfile(
           state.board,
           state.units,
           selected,
           selected.position,
-          this.hoveredCoord,
+          this.hoveredPathSteps,
           state.decoys,
         );
-        if (dodge.required) {
+        if (dodgeProfile.dodgeChecks > 0) {
+          const checkText =
+            dodgeProfile.dodgeChecks > 1
+              ? `${dodgeProfile.dodgeChecks} tiri · min ${dodgeProfile.lowestStepPercent}%`
+              : '1 tiro su percorso A*';
           lines.push(
-            `<div><span class="core-hud__badge badge--warn">${getActionIconSvg('DODGE_DIE', 10)} Schivata ${dodge.chancePercent}%</span> ${dodge.breakdown.map(escapeHtml).join(' · ')}</div>`,
+            `<div><span class="core-hud__badge badge--warn">${getActionIconSvg('DODGE_DIE', 10)} Schivata ${dodgeProfile.combinedSuccessPercent}%</span> ${checkText}</div>`,
           );
         }
       }
@@ -864,6 +1024,10 @@ export class MatchHud {
       this.onToggleGrid();
       return;
     }
+    if (util === 'tackle-zones') {
+      this.onToggleTackleZones();
+      return;
+    }
     if (util === 'camera') {
       this.onResetCamera();
       return;
@@ -904,20 +1068,14 @@ export class MatchHud {
       return;
     }
 
-    const cmdMode = target.closest<HTMLElement>('[data-cmd-mode]')?.dataset.cmdMode as
-      | Exclude<PlayerCommandMode, 'DEFAULT'>
-      | undefined;
-    if (cmdMode) {
+    const cmdMode = target.closest<HTMLElement>('[data-cmd-mode]')?.dataset.cmdMode;
+    if (isActionCommandMode(cmdMode)) {
       this.manager.toggleCommandMode(cmdMode);
       return;
     }
 
-    const tectonic = target.closest<HTMLElement>('[data-tectonic]')?.dataset.tectonic as
-      | 'RAISE'
-      | 'LOWER'
-      | 'BARRIER'
-      | undefined;
-    if (tectonic) {
+    const tectonic = target.closest<HTMLElement>('[data-tectonic]')?.dataset.tectonic;
+    if (isTectonicMode(tectonic)) {
       this.manager.setTectonicMode(tectonic);
       return;
     }
@@ -950,6 +1108,10 @@ export class MatchHud {
     if (this.bannerTimer !== null) {
       window.clearTimeout(this.bannerTimer);
       this.bannerTimer = null;
+    }
+    if (this.cdToastTimer !== null) {
+      window.clearTimeout(this.cdToastTimer);
+      this.cdToastTimer = null;
     }
     this.bannerEl?.remove();
     this.disposePortraitPreview();

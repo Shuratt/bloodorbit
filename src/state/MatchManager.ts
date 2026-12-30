@@ -772,6 +772,7 @@ export class MatchManager implements AITurnDriver {
       this.state.flags,
       caster,
       this.state.decoys,
+      this.tectonicMode,
     );
   }
 

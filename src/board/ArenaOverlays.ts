@@ -15,6 +15,7 @@ import { coordKey, parseCoordKey } from './specialZones';
 import { gridToWorld } from './worldCoords';
 
 export type TileHighlightCategory =
+  | 'TACKLE_ZONE'
   | 'MOVE'
   | 'MOVE_FALL'
   | 'ATTACK'
@@ -25,7 +26,22 @@ export type TileHighlightCategory =
   | 'ORIGIN'
   | 'TARGET';
 
+export interface DisplacementPreviewEntry {
+  from: GridCoord;
+  to: GridCoord;
+  kind: 'PUSH' | 'PULL' | 'LEAP' | 'BLOCKED';
+  severity?: 'safe' | 'warn' | 'hazard' | 'ko' | 'blocked';
+  arc?: boolean;
+}
+
+export interface TectonicPreviewData {
+  coord: GridCoord;
+  mode: 'RAISE' | 'LOWER' | 'BARRIER';
+  resultingElevation: number;
+}
+
 const HIGHLIGHT_ORDER: readonly TileHighlightCategory[] = [
+  'TACKLE_ZONE',
   'DEPLOY',
   'MOVE',
   'JUMP',
@@ -41,6 +57,7 @@ const HIGHLIGHT_STYLES: Record<
   TileHighlightCategory,
   { color: number; opacity: number; yLift: number }
 > = {
+  TACKLE_ZONE: { color: 0xff3b6b, opacity: 0.22, yLift: 0.019 },
   MOVE: { color: ARENA_COLORS.playerNeon, opacity: 0.34, yLift: 0.022 },
   MOVE_FALL: { color: ARENA_COLORS.amberWarn, opacity: 0.42, yLift: 0.024 },
   ATTACK: { color: ARENA_COLORS.aiNeon, opacity: 0.44, yLift: 0.026 },
@@ -55,6 +72,8 @@ const HIGHLIGHT_STYLES: Record<
 const MAX_HIGHLIGHT_INSTANCES = BOARD_WIDTH * BOARD_HEIGHT;
 const MAX_PATH_SEGMENTS = 128;
 const MAX_PATH_NODES = 64;
+const MAX_DISPLACEMENTS = 8;
+const MAX_DISP_SEGMENTS = MAX_DISPLACEMENTS * 12;
 
 interface HighlightCategoryLayer {
   fillMesh: THREE.InstancedMesh;
@@ -77,6 +96,8 @@ export class ArenaOverlays {
   public readonly highlightsGroup = new THREE.Group();
   public readonly pathPreviewGroup = new THREE.Group();
   public readonly losPreviewGroup = new THREE.Group();
+  public readonly displacementPreviewGroup = new THREE.Group();
+  public readonly tectonicPreviewGroup = new THREE.Group();
   public readonly hoverGroup = new THREE.Group();
 
   private readonly highlightEntries = new Map<TileHighlightCategory, Set<string>>();
@@ -113,7 +134,33 @@ export class ArenaOverlays {
   private readonly hoverBorderMat: THREE.LineBasicMaterial;
   private hoverCoord: GridCoord | null = null;
 
+  private readonly dispLineGeo: THREE.BufferGeometry;
+  private readonly dispLinePositions: Float32Array;
+  private readonly dispLineColors: Float32Array;
+  private readonly dispLineMat: THREE.LineBasicMaterial;
+  private readonly dispLineSegments: THREE.LineSegments;
+  private readonly dispArrowGeo: THREE.BufferGeometry;
+  private readonly dispArrowMat: THREE.MeshBasicMaterial;
+  private readonly dispArrowsInstanced: THREE.InstancedMesh;
+  private readonly dispMarkerGeo: THREE.BufferGeometry;
+  private readonly dispMarkerMat: THREE.MeshBasicMaterial;
+  private readonly dispMarkersInstanced: THREE.InstancedMesh;
+  private readonly dispBorderGeo: THREE.BufferGeometry;
+  private readonly dispBorderPositions: Float32Array;
+  private readonly dispBorderColors: Float32Array;
+  private readonly dispBorderMat: THREE.LineBasicMaterial;
+  private readonly dispBorderSegments: THREE.LineSegments;
+
+  private readonly tectonicBoxGeo: THREE.BufferGeometry;
+  private readonly tectonicBoxMat: THREE.MeshBasicMaterial;
+  private readonly tectonicBoxMesh: THREE.Mesh;
+  private readonly tectonicEdgesGeo: THREE.BufferGeometry;
+  private readonly tectonicEdgesMat: THREE.LineBasicMaterial;
+  private readonly tectonicEdgesMesh: THREE.LineSegments;
+
   private readonly tmpMatrix = new THREE.Matrix4();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpScale = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
@@ -128,6 +175,8 @@ export class ArenaOverlays {
     this.highlightsGroup.name = 'arena-highlights';
     this.pathPreviewGroup.name = 'arena-path-preview';
     this.losPreviewGroup.name = 'arena-los-preview';
+    this.displacementPreviewGroup.name = 'arena-displacement-preview';
+    this.tectonicPreviewGroup.name = 'arena-tectonic-preview';
     this.hoverGroup.name = 'tile-hover-indicator';
 
     // 1. Pre-allocazione layer highlight (fill InstancedMesh + bordi LineSegments per categoria)
@@ -293,6 +342,102 @@ export class ArenaOverlays {
     });
     this.hoverGroup.add(new THREE.LineSegments(this.hoverBorderGeo, this.hoverBorderMat));
     this.hoverGroup.visible = false;
+
+    // 5. Risorse pre-allocate per anteprime spinte / pull / balzi (fino a 8 simultanee per Seismic Stomp)
+    this.dispLinePositions = new Float32Array(MAX_DISP_SEGMENTS * 2 * 3);
+    this.dispLineColors = new Float32Array(MAX_DISP_SEGMENTS * 2 * 3);
+    this.dispLineGeo = new THREE.BufferGeometry();
+    this.dispLineGeo.setAttribute('position', new THREE.BufferAttribute(this.dispLinePositions, 3));
+    this.dispLineGeo.setAttribute('color', new THREE.BufferAttribute(this.dispLineColors, 3));
+    this.dispLineGeo.setDrawRange(0, 0);
+    this.dispLineMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+    });
+    this.dispLineSegments = new THREE.LineSegments(this.dispLineGeo, this.dispLineMat);
+    this.dispLineSegments.renderOrder = 6;
+    this.dispLineSegments.frustumCulled = false;
+    this.displacementPreviewGroup.add(this.dispLineSegments);
+
+    this.dispArrowGeo = new THREE.ConeGeometry(0.16, 0.34, 12);
+    this.dispArrowMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    });
+    this.dispArrowsInstanced = new THREE.InstancedMesh(
+      this.dispArrowGeo,
+      this.dispArrowMat,
+      MAX_DISPLACEMENTS,
+    );
+    this.dispArrowsInstanced.setColorAt(0, this.tmpColor.setHex(0xffffff));
+    this.dispArrowsInstanced.count = 0;
+    this.dispArrowsInstanced.renderOrder = 7;
+    this.dispArrowsInstanced.frustumCulled = false;
+    this.displacementPreviewGroup.add(this.dispArrowsInstanced);
+
+    this.dispMarkerGeo = new THREE.PlaneGeometry(0.84, 0.84).rotateX(-Math.PI / 2);
+    this.dispMarkerMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -8,
+      polygonOffsetUnits: -8,
+    });
+    this.dispMarkersInstanced = new THREE.InstancedMesh(
+      this.dispMarkerGeo,
+      this.dispMarkerMat,
+      MAX_DISPLACEMENTS,
+    );
+    this.dispMarkersInstanced.setColorAt(0, this.tmpColor.setHex(0xffffff));
+    this.dispMarkersInstanced.count = 0;
+    this.dispMarkersInstanced.renderOrder = 5;
+    this.dispMarkersInstanced.frustumCulled = false;
+    this.displacementPreviewGroup.add(this.dispMarkersInstanced);
+
+    this.dispBorderPositions = new Float32Array(MAX_DISPLACEMENTS * 8 * 3);
+    this.dispBorderColors = new Float32Array(MAX_DISPLACEMENTS * 8 * 3);
+    this.dispBorderGeo = new THREE.BufferGeometry();
+    this.dispBorderGeo.setAttribute('position', new THREE.BufferAttribute(this.dispBorderPositions, 3));
+    this.dispBorderGeo.setAttribute('color', new THREE.BufferAttribute(this.dispBorderColors, 3));
+    this.dispBorderGeo.setDrawRange(0, 0);
+    this.dispBorderMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.96,
+    });
+    this.dispBorderSegments = new THREE.LineSegments(this.dispBorderGeo, this.dispBorderMat);
+    this.dispBorderSegments.renderOrder = 6;
+    this.dispBorderSegments.frustumCulled = false;
+    this.displacementPreviewGroup.add(this.dispBorderSegments);
+    this.displacementPreviewGroup.visible = false;
+
+    // 6. Risorse pre-allocate per anteprima olografica Tectonic Holo-Block
+    this.tectonicBoxGeo = new THREE.BoxGeometry(0.92, 1, 0.92);
+    this.tectonicBoxMat = new THREE.MeshBasicMaterial({
+      color: ARENA_COLORS.arcaneViolet,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    });
+    this.tectonicBoxMesh = new THREE.Mesh(this.tectonicBoxGeo, this.tectonicBoxMat);
+    this.tectonicBoxMesh.renderOrder = 5;
+    this.tectonicEdgesGeo = new THREE.EdgesGeometry(this.tectonicBoxGeo);
+    this.tectonicEdgesMat = new THREE.LineBasicMaterial({
+      color: ARENA_COLORS.arcaneViolet,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.tectonicEdgesMesh = new THREE.LineSegments(this.tectonicEdgesGeo, this.tectonicEdgesMat);
+    this.tectonicEdgesMesh.renderOrder = 6;
+    this.tectonicPreviewGroup.add(this.tectonicBoxMesh, this.tectonicEdgesMesh);
+    this.tectonicPreviewGroup.visible = false;
   }
 
   public setHoveredCoord(board: TileData[][], coord: GridCoord | null): void {
@@ -558,6 +703,209 @@ export class ArenaOverlays {
     this.losPreviewGroup.visible = true;
   }
 
+  public setDisplacementPreviews(
+    board: TileData[][],
+    entries: DisplacementPreviewEntry[] | null,
+  ): void {
+    if (this.disposed) return;
+    if (!entries || entries.length === 0) {
+      this.displacementPreviewGroup.visible = false;
+      this.dispLineGeo.setDrawRange(0, 0);
+      this.dispBorderGeo.setDrawRange(0, 0);
+      this.dispArrowsInstanced.count = 0;
+      this.dispMarkersInstanced.count = 0;
+      return;
+    }
+
+    let segCount = 0;
+    let arrowCount = 0;
+    let markerCount = 0;
+
+    const resolveColor = (entry: DisplacementPreviewEntry): number => {
+      if (entry.severity === 'ko') return 0xff1744;
+      if (entry.severity === 'hazard') return ARENA_COLORS.plasmaOrange;
+      if (entry.severity === 'warn') return ARENA_COLORS.amberWarn;
+      if (entry.severity === 'blocked' || entry.kind === 'BLOCKED') return 0x6ea8ff;
+      if (entry.kind === 'PULL') return ARENA_COLORS.arcaneViolet;
+      if (entry.kind === 'LEAP') return ARENA_COLORS.emeraldNeon;
+      return ARENA_COLORS.playerNeon;
+    };
+
+    const pushDispSeg = (a: THREE.Vector3, b: THREE.Vector3, colorHex: number): void => {
+      if (segCount >= MAX_DISP_SEGMENTS) return;
+      this.tmpColor.setHex(colorHex);
+      const i = segCount * 6;
+      this.dispLinePositions[i] = a.x;
+      this.dispLinePositions[i + 1] = a.y;
+      this.dispLinePositions[i + 2] = a.z;
+      this.dispLinePositions[i + 3] = b.x;
+      this.dispLinePositions[i + 4] = b.y;
+      this.dispLinePositions[i + 5] = b.z;
+      this.dispLineColors[i] = this.tmpColor.r;
+      this.dispLineColors[i + 1] = this.tmpColor.g;
+      this.dispLineColors[i + 2] = this.tmpColor.b;
+      this.dispLineColors[i + 3] = this.tmpColor.r;
+      this.dispLineColors[i + 4] = this.tmpColor.g;
+      this.dispLineColors[i + 5] = this.tmpColor.b;
+      segCount += 1;
+    };
+
+    const pushMarkerBorder = (cx: number, cy: number, cz: number, colorHex: number, idx: number): void => {
+      this.tmpColor.setHex(colorHex);
+      const h = 0.43;
+      const b = idx * 24;
+      const y = cy + 0.008;
+      const pts: Array<[number, number, number, number]> = [
+        [cx - h, cz - h, cx + h, cz - h],
+        [cx + h, cz - h, cx + h, cz + h],
+        [cx + h, cz + h, cx - h, cz + h],
+        [cx - h, cz + h, cx - h, cz - h],
+      ];
+      for (let k = 0; k < 4; k++) {
+        const [x0, z0, x1, z1] = pts[k]!;
+        const off = b + k * 6;
+        this.dispBorderPositions[off] = x0;
+        this.dispBorderPositions[off + 1] = y;
+        this.dispBorderPositions[off + 2] = z0;
+        this.dispBorderPositions[off + 3] = x1;
+        this.dispBorderPositions[off + 4] = y;
+        this.dispBorderPositions[off + 5] = z1;
+        this.dispBorderColors[off] = this.tmpColor.r;
+        this.dispBorderColors[off + 1] = this.tmpColor.g;
+        this.dispBorderColors[off + 2] = this.tmpColor.b;
+        this.dispBorderColors[off + 3] = this.tmpColor.r;
+        this.dispBorderColors[off + 4] = this.tmpColor.g;
+        this.dispBorderColors[off + 5] = this.tmpColor.b;
+      }
+    };
+
+    for (const entry of entries) {
+      if (markerCount >= MAX_DISPLACEMENTS) break;
+      const fromTile = getTile(board, entry.from);
+      const toTile = getTile(board, entry.to);
+      if (!fromTile || !toTile) continue;
+
+      const colorHex = resolveColor(entry);
+      const specialLiftTo = toTile.specialZone && !toTile.hasPillar ? 0.036 : 0;
+      const toWorld = gridToWorld(entry.to, toTile.elevation, 0.042 + specialLiftTo);
+
+      // Marker sulla casella di atterraggio
+      this.tmpMatrix.makeTranslation(toWorld.x, toWorld.y, toWorld.z);
+      this.dispMarkersInstanced.setMatrixAt(markerCount, this.tmpMatrix);
+      this.tmpColor.setHex(colorHex);
+      this.dispMarkersInstanced.setColorAt(markerCount, this.tmpColor);
+      pushMarkerBorder(toWorld.x, toWorld.y, toWorld.z, colorHex, markerCount);
+      markerCount += 1;
+
+      // Se l'unità resta ferma (es. Heavy Chassis o crush su bordo), mostra solo il marker
+      if (entry.from.x === entry.to.x && entry.from.z === entry.to.z) {
+        continue;
+      }
+
+      const startPt = gridToWorld(entry.from, fromTile.elevation, 0.42);
+      const endPt = gridToWorld(entry.to, toTile.elevation, 0.42);
+
+      if (entry.arc) {
+        const arcSteps = 8;
+        const apexY = Math.max(startPt.y, endPt.y) + 1.15;
+        this.tmpVecA.copy(startPt);
+        for (let s = 1; s <= arcSteps; s++) {
+          const t = s / arcSteps;
+          this.tmpVecB.lerpVectors(startPt, endPt, t);
+          this.tmpVecB.y = startPt.y * (1 - t) + endPt.y * t + Math.sin(t * Math.PI) * (apexY - Math.max(startPt.y, endPt.y));
+          pushDispSeg(this.tmpVecA, this.tmpVecB, colorHex);
+          if (s === arcSteps) {
+            this.tmpDir.subVectors(this.tmpVecB, this.tmpVecA);
+          }
+          this.tmpVecA.copy(this.tmpVecB);
+        }
+      } else {
+        pushDispSeg(startPt, endPt, colorHex);
+        this.tmpDir.subVectors(endPt, startPt);
+      }
+
+      if (arrowCount < MAX_DISPLACEMENTS && this.tmpDir.lengthSq() > 1e-5) {
+        this.tmpDir.normalize();
+        this.tmpQuat.setFromUnitVectors(this.upAxis, this.tmpDir);
+        this.tmpScale.set(1, 1, 1);
+        this.tmpVecC.copy(endPt).addScaledVector(this.tmpDir, -0.04);
+        this.tmpMatrix.compose(this.tmpVecC, this.tmpQuat, this.tmpScale);
+        this.dispArrowsInstanced.setMatrixAt(arrowCount, this.tmpMatrix);
+        this.tmpColor.setHex(colorHex);
+        this.dispArrowsInstanced.setColorAt(arrowCount, this.tmpColor);
+        arrowCount += 1;
+      }
+    }
+
+    (this.dispLineGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    (this.dispLineGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+    this.dispLineGeo.setDrawRange(0, segCount * 2);
+
+    (this.dispBorderGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    (this.dispBorderGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+    this.dispBorderGeo.setDrawRange(0, markerCount * 8);
+
+    this.dispMarkersInstanced.count = markerCount;
+    this.dispMarkersInstanced.visible = markerCount > 0;
+    this.dispMarkersInstanced.instanceMatrix.needsUpdate = true;
+    if (this.dispMarkersInstanced.instanceColor) {
+      this.dispMarkersInstanced.instanceColor.needsUpdate = true;
+    }
+
+    this.dispArrowsInstanced.count = arrowCount;
+    this.dispArrowsInstanced.visible = arrowCount > 0;
+    this.dispArrowsInstanced.instanceMatrix.needsUpdate = true;
+    if (this.dispArrowsInstanced.instanceColor) {
+      this.dispArrowsInstanced.instanceColor.needsUpdate = true;
+    }
+
+    this.displacementPreviewGroup.visible = markerCount > 0;
+  }
+
+  public setTectonicPreview(
+    board: TileData[][],
+    preview: TectonicPreviewData | null,
+  ): void {
+    if (this.disposed) return;
+    if (!preview) {
+      this.tectonicPreviewGroup.visible = false;
+      return;
+    }
+    const tile = getTile(board, preview.coord);
+    if (!tile) {
+      this.tectonicPreviewGroup.visible = false;
+      return;
+    }
+
+    let boxHeight = ELEVATION_STEP_HEIGHT;
+    let centerY = 0;
+    let colorHex: number = ARENA_COLORS.arcaneViolet;
+
+    if (preview.mode === 'BARRIER') {
+      boxHeight = PILLAR_WORLD_HEIGHT;
+      centerY = getTileSurfaceY(tile.elevation) + boxHeight * 0.5;
+      colorHex = ARENA_COLORS.arcaneViolet;
+    } else if (preview.mode === 'RAISE') {
+      boxHeight = ELEVATION_STEP_HEIGHT;
+      centerY = getTileSurfaceY(tile.elevation) + boxHeight * 0.5;
+      colorHex = ARENA_COLORS.emeraldNeon;
+    } else {
+      boxHeight = Math.max(0.18, ELEVATION_STEP_HEIGHT * 0.85);
+      centerY = getTileSurfaceY(tile.elevation) - ELEVATION_STEP_HEIGHT * 0.45;
+      colorHex = ARENA_COLORS.amberWarn;
+    }
+
+    const worldCenter = gridToWorld(preview.coord, 0, centerY);
+    this.tectonicBoxMesh.position.copy(worldCenter);
+    this.tectonicBoxMesh.scale.set(1, boxHeight, 1);
+    this.tectonicEdgesMesh.position.copy(worldCenter);
+    this.tectonicEdgesMesh.scale.set(1, boxHeight, 1);
+
+    this.tectonicBoxMat.color.setHex(colorHex);
+    this.tectonicEdgesMat.color.setHex(colorHex);
+    this.tectonicPreviewGroup.visible = true;
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -591,6 +939,22 @@ export class ArenaOverlays {
     this.hoverFillMat.dispose();
     this.hoverBorderGeo.dispose();
     this.hoverBorderMat.dispose();
+
+    this.dispLineGeo.dispose();
+    this.dispLineMat.dispose();
+    this.dispArrowsInstanced.dispose();
+    this.dispArrowGeo.dispose();
+    this.dispArrowMat.dispose();
+    this.dispMarkersInstanced.dispose();
+    this.dispMarkerGeo.dispose();
+    this.dispMarkerMat.dispose();
+    this.dispBorderGeo.dispose();
+    this.dispBorderMat.dispose();
+
+    this.tectonicBoxGeo.dispose();
+    this.tectonicBoxMat.dispose();
+    this.tectonicEdgesGeo.dispose();
+    this.tectonicEdgesMat.dispose();
   }
 
   private updateCategoryLayer(board: TileData[][], category: TileHighlightCategory): void {

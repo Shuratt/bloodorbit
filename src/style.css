@@ -3380,6 +3380,63 @@ code {
 .wbadge--danger { border-color: var(--neon-crimson); color: #ff94aa; }
 .wbadge--cyan { border-color: var(--neon-cyan); color: #8cf8ff; }
 .wbadge--violet { border-color: var(--neon-violet); color: #e4b5ff; }
+/* Ko badge & cooldown denied toast */
+.wbadge--ko {
+  background: rgba(88, 6, 22, 0.96);
+  border-color: #ff1744;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(255, 23, 68, 0.72), 0 5px 12px rgba(0, 0, 0, 0.7);
+}
+
+.hud-btn--tz-active {
+  border-color: rgba(255, 59, 107, 0.85) !important;
+  color: #ff9eb5 !important;
+  background: rgba(78, 12, 32, 0.72) !important;
+  box-shadow: 0 0 12px rgba(255, 59, 107, 0.28), inset 0 0 10px rgba(255, 59, 107, 0.22);
+}
+
+.hud-cd-toast {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%) translateY(6px);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 5px 14px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #ffc2cf;
+  background: rgba(42, 8, 20, 0.96);
+  border: 1px solid rgba(255, 23, 68, 0.82);
+  clip-path: var(--chamfer-diamond);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.6), 0 0 14px rgba(255, 23, 68, 0.35);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  z-index: 40;
+}
+
+.hud-cd-toast.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+@keyframes cdShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  45% { transform: translateX(4px); }
+  70% { transform: translateX(-2px); }
+  85% { transform: translateX(2px); }
+}
+
+.action-slot--ability.is-cd-denied {
+  animation: cdShake 0.32s ease;
+  border-color: #ff1744 !important;
+  box-shadow: 0 0 16px rgba(255, 23, 68, 0.55) !important;
+}
+
 .wbadge--gold { border-color: var(--neon-gold); color: #ffe89e; }
 
 /* ============================================================================

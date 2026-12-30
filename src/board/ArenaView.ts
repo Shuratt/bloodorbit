@@ -13,7 +13,12 @@ import { worldToGrid, gridToWorld } from './worldCoords';
 import type { PathStep } from './pathfinding';
 import { createSpecialZoneVisual } from './specialZones';
 import { StadiumFrame } from './StadiumFrame';
-import { ArenaOverlays, type TileHighlightCategory } from './ArenaOverlays';
+import {
+  ArenaOverlays,
+  type DisplacementPreviewEntry,
+  type TectonicPreviewData,
+  type TileHighlightCategory,
+} from './ArenaOverlays';
 
 export type { TileHighlightCategory };
 
@@ -332,6 +337,8 @@ export class ArenaView {
     this.root.add(this.overlays.highlightsGroup);
     this.root.add(this.overlays.pathPreviewGroup);
     this.root.add(this.overlays.losPreviewGroup);
+    this.root.add(this.overlays.displacementPreviewGroup);
+    this.root.add(this.overlays.tectonicPreviewGroup);
     this.root.add(this.overlays.hoverGroup);
 
     if (this.bindGridHotkey) {
@@ -450,6 +457,14 @@ export class ArenaView {
     clear: boolean,
   ): void {
     this.overlays.setLineOfSightPreview(this.board, from, to, clear);
+  }
+
+  public setDisplacementPreviews(entries: DisplacementPreviewEntry[] | null): void {
+    this.overlays.setDisplacementPreviews(this.board, entries);
+  }
+
+  public setTectonicPreview(preview: TectonicPreviewData | null): void {
+    this.overlays.setTectonicPreview(this.board, preview);
   }
 
   public update(elapsedSeconds: number): void {

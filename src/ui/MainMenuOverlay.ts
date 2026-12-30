@@ -1,6 +1,7 @@
 import { SPECIAL_ZONE_SPECS } from '../board';
 import { CLASS_DEFINITIONS, ROSTER_POOL } from '../entities';
 import type { MatchManager } from '../state';
+import { type CodexTabId, isCodexTab, splitAthleteName } from './formatters';
 import {
   escapeHtml,
   getAbilityIconSvg,
@@ -12,16 +13,6 @@ import {
 } from './icons';
 
 type ActiveModal = 'NONE' | 'CODEX' | 'CONTROLS';
-type CodexTab = 'RULES' | 'ZONES' | 'ATHLETES';
-
-function splitAthleteName(fullName: string, nickname: string): { realName: string; callsign: string } {
-  const quoted = `"${nickname}"`;
-  const cleaned = fullName.replace(quoted, '').replace(/\s+/g, ' ').trim();
-  return {
-    realName: cleaned || fullName,
-    callsign: nickname.toUpperCase(),
-  };
-}
 
 /**
  * Menu Principale scenografico (`MAIN_MENU`) sovrapposto all'arena 3D viva:
@@ -34,7 +25,7 @@ export class MainMenuOverlay {
   private readonly root: HTMLElement;
   private readonly manager: MatchManager;
   private activeModal: ActiveModal = 'NONE';
-  private activeCodexTab: CodexTab = 'RULES';
+  private activeCodexTab: CodexTabId = 'RULES';
 
   constructor(container: HTMLElement, manager: MatchManager) {
     this.manager = manager;
@@ -335,6 +326,7 @@ export class MainMenuOverlay {
                 <div class="ctrl-row"><kbd>5</kbd><span>Rialzati / Fine Attivazione</span></div>
                 <div class="ctrl-row"><kbd>6 / +</kbd><span>Scatto (+2 MOV usando Azione)</span></div>
                 <div class="ctrl-row"><kbd>G</kbd><span>Mostra / nascondi griglia tattica</span></div>
+                <div class="ctrl-row"><kbd>T</kbd><span>Mostra / nascondi Tackle Zones (in Muovi/Scatto)</span></div>
                 <div class="ctrl-row"><kbd>ESC</kbd><span>Annulla azione / chiudi finestra</span></div>
                 <div class="ctrl-row"><kbd>Spazio</kbd><span>Termina Turno attivo</span></div>
               </div>
@@ -387,8 +379,8 @@ export class MainMenuOverlay {
       return;
     }
 
-    const tab = target.closest<HTMLElement>('[data-codex-tab]')?.dataset.codexTab as CodexTab | undefined;
-    if (tab) {
+    const tab = target.closest<HTMLElement>('[data-codex-tab]')?.dataset.codexTab;
+    if (isCodexTab(tab)) {
       this.activeCodexTab = tab;
       this.render();
       return;

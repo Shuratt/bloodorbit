@@ -15,16 +15,20 @@ import type {
 } from '../types/game';
 import {
   type KoRecoveryEvent,
+  type PushPreview,
   type PushResult,
   applyDamageToUnit,
   applyKnockdown,
   isBlockedByHeavyChassis,
+  previewPush,
   pushUnit,
   standUpUnit,
   tickTeamKoRecovery,
 } from './combat';
 import {
   MAX_MAG_CANNON_PASS_RANGE,
+  type PassEvaluation,
+  evaluateFlagPass,
   executeFlagPass,
   resolveTileFlagInteraction,
   triggerMagCatcherOnDroppedFlags,
@@ -113,6 +117,63 @@ export interface AbilityStruckTarget {
   fallDistance: number;
   plasmaDamage: number;
   heavyChassisBlocked: boolean;
+}
+
+export interface AbilityTargetPreview {
+  unitId: string;
+  unitName: string;
+  originCoord: GridCoord;
+  directDamage: number;
+  fallDamage: number;
+  fallDistance: number;
+  crushDamage: number;
+  plasmaDamage: number;
+  totalDamage: number;
+  willKO: boolean;
+  appliesKnockdown: boolean;
+  forcesFlagDrop: boolean;
+  heavyChassisBlocked: boolean;
+  reactivePlatingReflectDamage: number;
+  movPenalty: number;
+  pushedTo: GridCoord | null;
+  pushedToElevation: ElevationLevel | null;
+  pushPreview: PushPreview | null;
+}
+
+export interface AbilityPreview {
+  valid: boolean;
+  abilityId: string;
+  abilityName: string;
+  reason?: string;
+  requiresLineOfSight: boolean;
+  hasLineOfSight: boolean;
+  directDamage: number;
+  totalDamage: number;
+  willKO: boolean;
+  appliesKnockdown: boolean;
+  forcesFlagDrop: boolean;
+  fallDistance: number;
+  fallDamage: number;
+  crushDamage: number;
+  plasmaDamage: number;
+  heavyChassisBlocked: boolean;
+  reactivePlatingReflectDamage: number;
+  movPenalty: number;
+  landingCoord: GridCoord | null;
+  landingElevation: ElevationLevel | null;
+  casterPlasmaDamage: number;
+  pushedTo: GridCoord | null;
+  pushedToElevation: ElevationLevel | null;
+  targets: AbilityTargetPreview[];
+  passEvaluation: PassEvaluation | null;
+  tectonicMode?: TectonicMode;
+  resultingElevation?: ElevationLevel;
+  createsBarrier?: boolean;
+  armBonus?: number;
+  durationTurns?: number;
+  swapsWithAlly?: boolean;
+  ignoresTackleZones?: boolean;
+  specialZoneWarning?: string;
 }
 
 export interface AbilityExecutionOptions {
@@ -468,6 +529,7 @@ export function getAbilityValidTargets(
   flags: Record<TeamId, FlagState>,
   caster: UnitInstance,
   decoys: ReadonlyArray<MirageDecoy> = [],
+  tectonicMode?: TectonicMode,
 ): GridCoord[] {
   const ability = getUnitActiveAbility(caster);
   if (!isUnitActive(caster) || caster.hasActed) return [];
@@ -534,6 +596,9 @@ export function getAbilityValidTargets(
             (flags.PLAYER.status === 'DROPPED' && sameCoord(flags.PLAYER.position, tile.coord)) ||
             (flags.AI.status === 'DROPPED' && sameCoord(flags.AI.position, tile.coord));
           if (hasDroppedFlag) continue;
+          if (tectonicMode === 'RAISE' && tile.elevation >= 3) continue;
+          if (tectonicMode === 'LOWER' && tile.elevation <= 0) continue;
+          if (tectonicMode === 'BARRIER' && tile.specialZone !== null) continue;
           targets.push({ ...tile.coord });
         }
       }
@@ -614,6 +679,842 @@ export function getAbilityValidTargets(
   }
 
   return targets;
+}
+
+/**
+ * Calcola in modo puro (senza mutare board, unità o bandiere) l'anteprima tattica
+ * dettagliata per ciascuna delle 10 abilità uniche del roster.
+ */
+export function previewAbility(
+  board: TileData[][],
+  units: ReadonlyArray<UnitInstance>,
+  flags: Record<TeamId, FlagState>,
+  caster: UnitInstance,
+  options: {
+    targetUnit?: UnitInstance | null;
+    targetCoord?: GridCoord | null;
+    landingCoord?: GridCoord | null;
+    tectonicMode?: TectonicMode;
+    decoys?: ReadonlyArray<MirageDecoy>;
+  } = {},
+): AbilityPreview {
+  const ability = getUnitActiveAbility(caster);
+  const decoys = options.decoys ?? [];
+  const plasmaDmgConst = SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3;
+
+  const baseInvalid = (reason: string, hasLoS = false): AbilityPreview => ({
+    valid: false,
+    abilityId: ability.id,
+    abilityName: ability.name,
+    reason,
+    requiresLineOfSight: ability.requiresLineOfSight,
+    hasLineOfSight: hasLoS,
+    directDamage: 0,
+    totalDamage: 0,
+    willKO: false,
+    appliesKnockdown: false,
+    forcesFlagDrop: false,
+    fallDistance: 0,
+    fallDamage: 0,
+    crushDamage: 0,
+    plasmaDamage: 0,
+    heavyChassisBlocked: false,
+    reactivePlatingReflectDamage: 0,
+    movPenalty: 0,
+    landingCoord: null,
+    landingElevation: null,
+    casterPlasmaDamage: 0,
+    pushedTo: null,
+    pushedToElevation: null,
+    targets: [],
+    passEvaluation: null,
+  });
+
+  if (!isUnitActive(caster)) {
+    return baseInvalid('L’unità non è attiva o è atterrata.');
+  }
+  if (caster.hasActed) {
+    return baseInvalid('Azione già consumata in questo turno.');
+  }
+  if ((caster.cooldowns[ability.id] ?? 0) > 0) {
+    return baseInvalid(`${ability.name} è in cooldown (${caster.cooldowns[ability.id]} turni).`);
+  }
+
+  const targetUnit =
+    options.targetUnit ??
+    (options.targetCoord ? getUnitAt(units, options.targetCoord) : null);
+
+  const summarizePush = (
+    pushPrev: PushPreview | null,
+  ): {
+    fallDistance: number;
+    fallDamage: number;
+    crushDamage: number;
+    plasmaDamage: number;
+    heavyChassisBlocked: boolean;
+    pushedTo: GridCoord | null;
+    pushedToElevation: ElevationLevel | null;
+    causedFallKnockdown: boolean;
+  } => {
+    if (!pushPrev) {
+      return {
+        fallDistance: 0,
+        fallDamage: 0,
+        crushDamage: 0,
+        plasmaDamage: 0,
+        heavyChassisBlocked: false,
+        pushedTo: null,
+        pushedToElevation: null,
+        causedFallKnockdown: false,
+      };
+    }
+    return {
+      fallDistance: pushPrev.steps.reduce((acc, s) => Math.max(acc, s.fallDistance), 0),
+      fallDamage: pushPrev.fallDamage,
+      crushDamage: pushPrev.crushDamage,
+      plasmaDamage: pushPrev.plasmaDamage,
+      heavyChassisBlocked: pushPrev.pushBlocked,
+      pushedTo: pushPrev.stepsCompleted > 0 ? { ...pushPrev.finalCoord } : null,
+      pushedToElevation: pushPrev.stepsCompleted > 0 ? pushPrev.finalElevation : null,
+      causedFallKnockdown: pushPrev.causedFallKnockdown,
+    };
+  };
+
+  switch (ability.id) {
+    case 'hydraulic_slam': {
+      if (!targetUnit || targetUnit.team === caster.team || !isUnitOnField(targetUnit)) {
+        return baseInvalid('Seleziona un nemico adiacente per Hydraulic Slam.');
+      }
+      if (!areAdjacent(caster.position, targetUnit.position)) {
+        return baseInvalid('Hydraulic Slam richiede un bersaglio adiacente.');
+      }
+      if (Math.abs(caster.elevation - targetUnit.elevation) > 1) {
+        return baseInvalid('Dislivello eccessivo (max 1 livello).');
+      }
+
+      const directDamage = Math.max(
+        2,
+        3 + Math.floor(getEffectiveFor(caster, flags) / 2) - Math.floor(getEffectiveArm(targetUnit) / 2),
+      );
+      const reactiveReflect = hasPassive(targetUnit, 'reactive_plating') ? 1 : 0;
+      const simulatedUnit: UnitInstance = {
+        ...targetUnit,
+        stats: { ...targetUnit.stats, hp: Math.max(0, targetUnit.stats.hp - directDamage) },
+      };
+      const pushPrev =
+        simulatedUnit.stats.hp > 0
+          ? previewPush(board, units, caster.position, simulatedUnit, {
+              stepsCount: 2,
+              attackerEffectiveFor: getEffectiveFor(caster, flags) + 2,
+              decoys,
+              flags,
+            })
+          : null;
+      const p = summarizePush(pushPrev);
+      const totalDamage = directDamage + p.fallDamage + p.crushDamage + p.plasmaDamage;
+      const willKO = totalDamage >= targetUnit.stats.hp;
+      const targetPreview: AbilityTargetPreview = {
+        unitId: targetUnit.id,
+        unitName: targetUnit.name,
+        originCoord: { ...targetUnit.position },
+        directDamage,
+        fallDamage: p.fallDamage,
+        fallDistance: p.fallDistance,
+        crushDamage: p.crushDamage,
+        plasmaDamage: p.plasmaDamage,
+        totalDamage,
+        willKO,
+        appliesKnockdown: !willKO,
+        forcesFlagDrop: targetUnit.hasFlag,
+        heavyChassisBlocked: p.heavyChassisBlocked,
+        reactivePlatingReflectDamage: reactiveReflect,
+        movPenalty: 0,
+        pushedTo: p.pushedTo,
+        pushedToElevation: p.pushedToElevation,
+        pushPreview: pushPrev,
+      };
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: true,
+        hasLineOfSight: true,
+        directDamage,
+        totalDamage,
+        willKO,
+        appliesKnockdown: !willKO,
+        forcesFlagDrop: targetUnit.hasFlag,
+        fallDistance: p.fallDistance,
+        fallDamage: p.fallDamage,
+        crushDamage: p.crushDamage,
+        plasmaDamage: p.plasmaDamage,
+        heavyChassisBlocked: p.heavyChassisBlocked,
+        reactivePlatingReflectDamage: reactiveReflect,
+        movPenalty: 0,
+        landingCoord: null,
+        landingElevation: null,
+        casterPlasmaDamage: 0,
+        pushedTo: p.pushedTo,
+        pushedToElevation: p.pushedToElevation,
+        targets: [targetPreview],
+        passEvaluation: null,
+      };
+    }
+
+    case 'seismic_stomp': {
+      const enemies = units.filter(
+        (u) =>
+          u.team !== caster.team &&
+          isUnitOnField(u) &&
+          u.elevation === caster.elevation &&
+          areAdjacent(caster.position, u.position),
+      );
+      if (enemies.length === 0) {
+        return baseInvalid('Nessun nemico adiacente alla stessa quota.');
+      }
+
+      const casterEffFor = getEffectiveFor(caster, flags);
+      const targets: AbilityTargetPreview[] = enemies.map((enemy) => {
+        const directDamage = Math.max(
+          1,
+          2 + Math.floor(casterEffFor / 3) - Math.floor(getEffectiveArm(enemy) / 2),
+        );
+        const simulatedUnit: UnitInstance = {
+          ...enemy,
+          stats: { ...enemy.stats, hp: Math.max(0, enemy.stats.hp - directDamage) },
+        };
+        const pushPrev =
+          simulatedUnit.stats.hp > 0
+            ? previewPush(board, units, caster.position, simulatedUnit, {
+                stepsCount: 1,
+                attackerEffectiveFor: casterEffFor,
+                decoys,
+                flags,
+              })
+            : null;
+        const p = summarizePush(pushPrev);
+        const totalDamage = directDamage + p.fallDamage + p.crushDamage + p.plasmaDamage;
+        const willKO = totalDamage >= enemy.stats.hp;
+        return {
+          unitId: enemy.id,
+          unitName: enemy.name,
+          originCoord: { ...enemy.position },
+          directDamage,
+          fallDamage: p.fallDamage,
+          fallDistance: p.fallDistance,
+          crushDamage: p.crushDamage,
+          plasmaDamage: p.plasmaDamage,
+          totalDamage,
+          willKO,
+          appliesKnockdown: !willKO && p.causedFallKnockdown,
+          forcesFlagDrop: enemy.hasFlag && (willKO || p.causedFallKnockdown),
+          heavyChassisBlocked: p.heavyChassisBlocked,
+          reactivePlatingReflectDamage: 0,
+          movPenalty: 0,
+          pushedTo: p.pushedTo,
+          pushedToElevation: p.pushedToElevation,
+          pushPreview: pushPrev,
+        };
+      });
+
+      const first = targets[0]!;
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: false,
+        hasLineOfSight: true,
+        directDamage: targets.reduce((acc, t) => acc + t.directDamage, 0),
+        totalDamage: targets.reduce((acc, t) => acc + t.totalDamage, 0),
+        willKO: targets.some((t) => t.willKO),
+        appliesKnockdown: targets.some((t) => t.appliesKnockdown),
+        forcesFlagDrop: targets.some((t) => t.forcesFlagDrop),
+        fallDistance: targets.reduce((acc, t) => Math.max(acc, t.fallDistance), 0),
+        fallDamage: targets.reduce((acc, t) => acc + t.fallDamage, 0),
+        crushDamage: targets.reduce((acc, t) => acc + t.crushDamage, 0),
+        plasmaDamage: targets.reduce((acc, t) => acc + t.plasmaDamage, 0),
+        heavyChassisBlocked: targets.some((t) => t.heavyChassisBlocked),
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        landingCoord: null,
+        landingElevation: null,
+        casterPlasmaDamage: 0,
+        pushedTo: first.pushedTo,
+        pushedToElevation: first.pushedToElevation,
+        targets,
+        passEvaluation: null,
+      };
+    }
+
+    case 'blink_skate': {
+      const dest = options.targetCoord;
+      if (!dest) return baseInvalid('Seleziona una casella libera entro 3 caselle.');
+      const destTile = getTile(board, dest);
+      if (!destTile || destTile.hasPillar || getUnitAt(units, dest) || getDecoyAt(decoys, dest)) {
+        return baseInvalid('La casella di arrivo deve essere libera.');
+      }
+      if (sameCoord(dest, caster.position) || chebyshevDistance(caster.position, dest) > ability.range) {
+        return baseInvalid('Destinazione fuori portata (max 3 caselle).');
+      }
+      if (destTile.elevation - caster.elevation > 2) {
+        return baseInvalid('Blink-Skate scala al massimo +2 livelli.');
+      }
+      const casterPlasma = destTile.specialZone === 'PLASMA_HAZARD' ? plasmaDmgConst : 0;
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: false,
+        hasLineOfSight: true,
+        directDamage: 0,
+        totalDamage: casterPlasma,
+        willKO: casterPlasma >= caster.stats.hp,
+        appliesKnockdown: false,
+        forcesFlagDrop: caster.hasFlag && casterPlasma >= caster.stats.hp,
+        fallDistance: 0,
+        fallDamage: 0,
+        crushDamage: 0,
+        plasmaDamage: casterPlasma,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        landingCoord: { ...dest },
+        landingElevation: destTile.elevation,
+        casterPlasmaDamage: casterPlasma,
+        pushedTo: null,
+        pushedToElevation: null,
+        targets: [],
+        passEvaluation: null,
+        ignoresTackleZones: true,
+      };
+    }
+
+    case 'mirage_decoy': {
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: false,
+        hasLineOfSight: true,
+        directDamage: 0,
+        totalDamage: 0,
+        willKO: false,
+        appliesKnockdown: false,
+        forcesFlagDrop: false,
+        fallDistance: 0,
+        fallDamage: 0,
+        crushDamage: 0,
+        plasmaDamage: 0,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        landingCoord: { ...caster.position },
+        landingElevation: caster.elevation,
+        casterPlasmaDamage: 0,
+        pushedTo: null,
+        pushedToElevation: null,
+        targets: [],
+        passEvaluation: null,
+        ignoresTackleZones: true,
+        durationTurns: 1,
+      };
+    }
+
+    case 'tectonic_holo_block': {
+      const dest = options.targetCoord;
+      if (!dest) return baseInvalid('Seleziona una casella libera entro 3 caselle.');
+      const tile = getTile(board, dest);
+      if (!tile || tile.hasPillar || tile.flagBaseTeam || getUnitAt(units, dest) || getDecoyAt(decoys, dest)) {
+        return baseInvalid('Casella non valida per Tectonic Holo-Block.');
+      }
+      if (chebyshevDistance(caster.position, dest) > ability.range) {
+        return baseInvalid('Casella fuori raggio (max 3).');
+      }
+      const mode: TectonicMode = options.tectonicMode ?? 'RAISE';
+      if (mode === 'RAISE' && tile.elevation >= 3) {
+        return baseInvalid('La casella è già alla quota massima (3).');
+      }
+      if (mode === 'LOWER' && tile.elevation <= 0) {
+        return baseInvalid('La casella è già alla quota minima (0).');
+      }
+      const hasDroppedFlag =
+        (flags.PLAYER.status === 'DROPPED' && sameCoord(flags.PLAYER.position, dest)) ||
+        (flags.AI.status === 'DROPPED' && sameCoord(flags.AI.position, dest));
+      if (hasDroppedFlag) {
+        return baseInvalid('Casella occupata da una bandiera a terra.');
+      }
+      if (mode === 'BARRIER' && tile.specialZone !== null) {
+        return baseInvalid('Impossibile erigere una barriera sopra una Zona Speciale.');
+      }
+      const resultingElevation =
+        mode === 'RAISE'
+          ? (Math.min(3, tile.elevation + 1) as ElevationLevel)
+          : mode === 'LOWER'
+            ? (Math.max(0, tile.elevation - 1) as ElevationLevel)
+            : tile.elevation;
+
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: false,
+        hasLineOfSight: true,
+        directDamage: 0,
+        totalDamage: 0,
+        willKO: false,
+        appliesKnockdown: false,
+        forcesFlagDrop: false,
+        fallDistance: 0,
+        fallDamage: 0,
+        crushDamage: 0,
+        plasmaDamage: 0,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        landingCoord: { ...dest },
+        landingElevation: resultingElevation,
+        casterPlasmaDamage: 0,
+        pushedTo: null,
+        pushedToElevation: null,
+        targets: [],
+        passEvaluation: null,
+        tectonicMode: mode,
+        resultingElevation,
+        createsBarrier: mode === 'BARRIER',
+        durationTurns: mode === 'BARRIER' ? 2 : undefined,
+        specialZoneWarning:
+          tile.specialZone && mode !== 'BARRIER'
+            ? `Zona ${SPECIAL_ZONE_SPECS[tile.specialZone].label} preservata`
+            : undefined,
+      };
+    }
+
+    case 'gravity_grapple': {
+      if (!targetUnit || targetUnit.team === caster.team || !isUnitOnField(targetUnit)) {
+        return baseInvalid('Seleziona un nemico in linea retta entro 4 caselle.');
+      }
+      const dist = chebyshevDistance(caster.position, targetUnit.position);
+      const hasLoS = hasLineOfSight(board, caster.position, targetUnit.position);
+      if (dist < 2 || dist > ability.range) {
+        return baseInvalid('Bersaglio fuori gittata (2–4 caselle).', hasLoS);
+      }
+      if (!isStraightLine(caster.position, targetUnit.position)) {
+        return baseInvalid('Richiede una linea retta.', hasLoS);
+      }
+      if (!hasClearStraightPath(board, units, caster.position, targetUnit.position, decoys)) {
+        return baseInvalid('Traiettoria ostruita.', false);
+      }
+      if (!hasLoS) {
+        return baseInvalid('Linea di Vista ostruita.', false);
+      }
+      const dx = Math.sign(targetUnit.position.x - caster.position.x);
+      const dz = Math.sign(targetUnit.position.z - caster.position.z);
+      const pullDest: GridCoord = { x: caster.position.x + dx, z: caster.position.z + dz };
+      const destTile = getTile(board, pullDest);
+      if (!destTile || destTile.hasPillar || getUnitAt(units, pullDest) || getDecoyAt(decoys, pullDest)) {
+        return baseInvalid('Casella adiacente di arrivo occupata.', true);
+      }
+
+      const blocked = isBlockedByHeavyChassis(
+        targetUnit,
+        getEffectiveFor(caster, flags),
+        flags,
+      );
+      if (blocked) {
+        const tp: AbilityTargetPreview = {
+          unitId: targetUnit.id,
+          unitName: targetUnit.name,
+          originCoord: { ...targetUnit.position },
+          directDamage: 0,
+          fallDamage: 0,
+          fallDistance: 0,
+          crushDamage: 0,
+          plasmaDamage: 0,
+          totalDamage: 0,
+          willKO: false,
+          appliesKnockdown: false,
+          forcesFlagDrop: false,
+          heavyChassisBlocked: true,
+          reactivePlatingReflectDamage: 0,
+          movPenalty: 0,
+          pushedTo: null,
+          pushedToElevation: null,
+          pushPreview: null,
+        };
+        return {
+          valid: true,
+          abilityId: ability.id,
+          abilityName: ability.name,
+          requiresLineOfSight: true,
+          hasLineOfSight: true,
+          directDamage: 0,
+          totalDamage: 0,
+          willKO: false,
+          appliesKnockdown: false,
+          forcesFlagDrop: false,
+          fallDistance: 0,
+          fallDamage: 0,
+          crushDamage: 0,
+          plasmaDamage: 0,
+          heavyChassisBlocked: true,
+          reactivePlatingReflectDamage: 0,
+          movPenalty: 0,
+          landingCoord: null,
+          landingElevation: null,
+          casterPlasmaDamage: 0,
+          pushedTo: null,
+          pushedToElevation: null,
+          targets: [tp],
+          passEvaluation: null,
+        };
+      }
+
+      const dropLevels = targetUnit.elevation - destTile.elevation;
+      const fallDistance = dropLevels >= 2 ? dropLevels : 0;
+      const fallDamage = fallDistance >= 2 ? getFallImpactDamage(fallDistance) : 0;
+      const plasmaDamage =
+        destTile.specialZone === 'PLASMA_HAZARD' && targetUnit.stats.hp - fallDamage > 0
+          ? plasmaDmgConst
+          : 0;
+      const totalDamage = fallDamage + plasmaDamage;
+      const willKO = totalDamage >= targetUnit.stats.hp;
+
+      const tp: AbilityTargetPreview = {
+        unitId: targetUnit.id,
+        unitName: targetUnit.name,
+        originCoord: { ...targetUnit.position },
+        directDamage: 0,
+        fallDamage,
+        fallDistance,
+        crushDamage: 0,
+        plasmaDamage,
+        totalDamage,
+        willKO,
+        appliesKnockdown: false,
+        forcesFlagDrop: willKO && targetUnit.hasFlag,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        pushedTo: { ...pullDest },
+        pushedToElevation: destTile.elevation,
+        pushPreview: null,
+      };
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: true,
+        hasLineOfSight: true,
+        directDamage: 0,
+        totalDamage,
+        willKO,
+        appliesKnockdown: false,
+        forcesFlagDrop: willKO && targetUnit.hasFlag,
+        fallDistance,
+        fallDamage,
+        crushDamage: 0,
+        plasmaDamage,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        landingCoord: null,
+        landingElevation: null,
+        casterPlasmaDamage: 0,
+        pushedTo: { ...pullDest },
+        pushedToElevation: destTile.elevation,
+        targets: [tp],
+        passEvaluation: null,
+      };
+    }
+
+    case 'sky_dive_tackle': {
+      if (!targetUnit || targetUnit.team === caster.team || !isUnitOnField(targetUnit)) {
+        return baseInvalid('Seleziona un nemico entro 3 caselle.');
+      }
+      if (chebyshevDistance(caster.position, targetUnit.position) > ability.range) {
+        return baseInvalid('Bersaglio fuori gittata (max 3 caselle).');
+      }
+      const landingTile = findBestDiveLandingTile(
+        board,
+        units,
+        caster,
+        targetUnit,
+        options.landingCoord,
+        decoys,
+      );
+      if (!landingTile) {
+        return baseInvalid('Nessuna casella di atterraggio libera adiacente.');
+      }
+      const aerialBonus =
+        hasPassive(caster, 'aerial_superiority') &&
+        (caster.elevation > targetUnit.elevation || landingTile.elevation > targetUnit.elevation)
+          ? 2
+          : 0;
+      const directDamage = Math.max(
+        1,
+        3 + aerialBonus - Math.floor(getEffectiveArm(targetUnit) / 2),
+      );
+      const reactiveReflect = hasPassive(targetUnit, 'reactive_plating') ? 1 : 0;
+      const casterPlasma = landingTile.specialZone === 'PLASMA_HAZARD' ? plasmaDmgConst : 0;
+      const willKO = directDamage >= targetUnit.stats.hp;
+
+      const tp: AbilityTargetPreview = {
+        unitId: targetUnit.id,
+        unitName: targetUnit.name,
+        originCoord: { ...targetUnit.position },
+        directDamage,
+        fallDamage: 0,
+        fallDistance: 0,
+        crushDamage: 0,
+        plasmaDamage: 0,
+        totalDamage: directDamage,
+        willKO,
+        appliesKnockdown: !willKO,
+        forcesFlagDrop: targetUnit.hasFlag,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: reactiveReflect,
+        movPenalty: 0,
+        pushedTo: null,
+        pushedToElevation: null,
+        pushPreview: null,
+      };
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: false,
+        hasLineOfSight: true,
+        directDamage,
+        totalDamage: directDamage,
+        willKO,
+        appliesKnockdown: !willKO,
+        forcesFlagDrop: targetUnit.hasFlag,
+        fallDistance: 0,
+        fallDamage: 0,
+        crushDamage: 0,
+        plasmaDamage: 0,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: reactiveReflect,
+        movPenalty: 0,
+        landingCoord: { ...landingTile.coord },
+        landingElevation: landingTile.elevation,
+        casterPlasmaDamage: casterPlasma,
+        pushedTo: null,
+        pushedToElevation: null,
+        targets: [tp],
+        passEvaluation: null,
+      };
+    }
+
+    case 'photon_lance': {
+      if (!targetUnit || targetUnit.team === caster.team || !isUnitOnField(targetUnit)) {
+        return baseInvalid('Seleziona un nemico in linea retta entro 4 caselle.');
+      }
+      const dist = chebyshevDistance(caster.position, targetUnit.position);
+      const hasLoS = hasLineOfSight(board, caster.position, targetUnit.position);
+      if (dist < 1 || dist > ability.range) {
+        return baseInvalid('Bersaglio fuori portata (max 4 caselle).', hasLoS);
+      }
+      if (!isStraightLine(caster.position, targetUnit.position)) {
+        return baseInvalid('Richiede una traiettoria in linea retta.', hasLoS);
+      }
+      if (!hasClearStraightPath(board, units, caster.position, targetUnit.position, decoys)) {
+        return baseInvalid('Traiettoria ostruita.', false);
+      }
+      if (!hasLoS) {
+        return baseInvalid('Linea di Vista ostruita.', false);
+      }
+
+      const highGroundBonus = caster.elevation > targetUnit.elevation ? 1 : 0;
+      const directDamage = Math.max(
+        2,
+        3 + highGroundBonus - Math.floor(getEffectiveArm(targetUnit) / 2),
+      );
+      const simulatedUnit: UnitInstance = {
+        ...targetUnit,
+        stats: { ...targetUnit.stats, hp: Math.max(0, targetUnit.stats.hp - directDamage) },
+      };
+      const pushPrev =
+        simulatedUnit.stats.hp > 0
+          ? previewPush(board, units, caster.position, simulatedUnit, {
+              stepsCount: 1,
+              attackerEffectiveFor: getEffectiveFor(caster, flags),
+              decoys,
+              flags,
+            })
+          : null;
+      const p = summarizePush(pushPrev);
+      const totalDamage = directDamage + p.fallDamage + p.crushDamage + p.plasmaDamage;
+      const willKO = totalDamage >= targetUnit.stats.hp;
+
+      const tp: AbilityTargetPreview = {
+        unitId: targetUnit.id,
+        unitName: targetUnit.name,
+        originCoord: { ...targetUnit.position },
+        directDamage,
+        fallDamage: p.fallDamage,
+        fallDistance: p.fallDistance,
+        crushDamage: p.crushDamage,
+        plasmaDamage: p.plasmaDamage,
+        totalDamage,
+        willKO,
+        appliesKnockdown: !willKO && p.causedFallKnockdown,
+        forcesFlagDrop: targetUnit.hasFlag && (willKO || p.causedFallKnockdown),
+        heavyChassisBlocked: p.heavyChassisBlocked,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: willKO ? 0 : 2,
+        pushedTo: p.pushedTo,
+        pushedToElevation: p.pushedToElevation,
+        pushPreview: pushPrev,
+      };
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: true,
+        hasLineOfSight: true,
+        directDamage,
+        totalDamage,
+        willKO,
+        appliesKnockdown: !willKO && p.causedFallKnockdown,
+        forcesFlagDrop: tp.forcesFlagDrop,
+        fallDistance: p.fallDistance,
+        fallDamage: p.fallDamage,
+        crushDamage: p.crushDamage,
+        plasmaDamage: p.plasmaDamage,
+        heavyChassisBlocked: p.heavyChassisBlocked,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: tp.movPenalty,
+        landingCoord: null,
+        landingElevation: null,
+        casterPlasmaDamage: 0,
+        pushedTo: p.pushedTo,
+        pushedToElevation: p.pushedToElevation,
+        targets: [tp],
+        passEvaluation: null,
+      };
+    }
+
+    case 'mag_cannon_pass': {
+      if (!caster.hasFlag) {
+        return baseInvalid('Devi trasportare la bandiera.');
+      }
+      if (!targetUnit || targetUnit.team !== caster.team || targetUnit.id === caster.id) {
+        return baseInvalid('Seleziona un alleato valido.');
+      }
+      const passEval = evaluateFlagPass(board, units, caster, targetUnit, {
+        ignoreDistancePenalty: true,
+        maxRange: MAX_MAG_CANNON_PASS_RANGE,
+        decoys,
+      });
+      if (!passEval.valid) {
+        return baseInvalid(passEval.reason ?? 'Passaggio Mag-Cannon non valido.', passEval.hasLineOfSight);
+      }
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: true,
+        hasLineOfSight: passEval.hasLineOfSight,
+        directDamage: 0,
+        totalDamage: 0,
+        willKO: false,
+        appliesKnockdown: false,
+        forcesFlagDrop: false,
+        fallDistance: 0,
+        fallDamage: 0,
+        crushDamage: 0,
+        plasmaDamage: 0,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        landingCoord: null,
+        landingElevation: null,
+        casterPlasmaDamage: 0,
+        pushedTo: null,
+        pushedToElevation: null,
+        targets: [],
+        passEvaluation: passEval,
+      };
+    }
+
+    case 'phase_swap': {
+      if (!targetUnit || targetUnit.id === caster.id || !isUnitOnField(targetUnit)) {
+        return baseInvalid('Seleziona un alleato o un nemico non-Portatore entro 4 caselle.');
+      }
+      const dist = chebyshevDistance(caster.position, targetUnit.position);
+      const hasLoS = dist <= 1 || hasLineOfSight(board, caster.position, targetUnit.position);
+      if (dist < 1 || dist > ability.range) {
+        return baseInvalid('Bersaglio fuori portata (max 4 caselle).', hasLoS);
+      }
+      if (targetUnit.team !== caster.team && targetUnit.hasFlag) {
+        return baseInvalid('Non bersaglia nemici con la bandiera.', hasLoS);
+      }
+      if (!hasLoS) {
+        return baseInvalid('Linea di Vista ostruita.', false);
+      }
+
+      const casterDestTile = getTile(board, targetUnit.position);
+      const targetDestTile = getTile(board, caster.position);
+      const casterPlasma = casterDestTile?.specialZone === 'PLASMA_HAZARD' ? plasmaDmgConst : 0;
+      const targetPlasma = targetDestTile?.specialZone === 'PLASMA_HAZARD' ? plasmaDmgConst : 0;
+      const swapsWithAlly = targetUnit.team === caster.team;
+      const targetWillKO = targetPlasma >= targetUnit.stats.hp;
+
+      const tp: AbilityTargetPreview = {
+        unitId: targetUnit.id,
+        unitName: targetUnit.name,
+        originCoord: { ...targetUnit.position },
+        directDamage: 0,
+        fallDamage: 0,
+        fallDistance: 0,
+        crushDamage: 0,
+        plasmaDamage: targetPlasma,
+        totalDamage: targetPlasma,
+        willKO: targetWillKO,
+        appliesKnockdown: false,
+        forcesFlagDrop: targetWillKO && targetUnit.hasFlag,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        pushedTo: { ...caster.position },
+        pushedToElevation: caster.elevation,
+        pushPreview: null,
+      };
+      return {
+        valid: true,
+        abilityId: ability.id,
+        abilityName: ability.name,
+        requiresLineOfSight: true,
+        hasLineOfSight: true,
+        directDamage: 0,
+        totalDamage: targetPlasma,
+        willKO: targetWillKO || casterPlasma >= caster.stats.hp,
+        appliesKnockdown: false,
+        forcesFlagDrop: tp.forcesFlagDrop || (casterPlasma >= caster.stats.hp && caster.hasFlag),
+        fallDistance: 0,
+        fallDamage: 0,
+        crushDamage: 0,
+        plasmaDamage: targetPlasma,
+        heavyChassisBlocked: false,
+        reactivePlatingReflectDamage: 0,
+        movPenalty: 0,
+        landingCoord: { ...targetUnit.position },
+        landingElevation: targetUnit.elevation,
+        casterPlasmaDamage: casterPlasma,
+        pushedTo: { ...caster.position },
+        pushedToElevation: caster.elevation,
+        targets: [tp],
+        passEvaluation: null,
+        armBonus: swapsWithAlly ? 1 : undefined,
+        durationTurns: swapsWithAlly ? 1 : undefined,
+        swapsWithAlly,
+      };
+    }
+
+    default:
+      return baseInvalid(`Abilità sconosciuta: ${ability.id}`);
+  }
 }
 
 /**
@@ -945,6 +1846,9 @@ export function executeAbility(
           (flags.AI.status === 'DROPPED' && sameCoord(flags.AI.position, dest));
         if (hasDroppedFlag) {
           return fail('Impossibile erigere una barriera su una bandiera a terra.');
+        }
+        if (tile.specialZone !== null) {
+          return fail('Impossibile erigere una barriera sopra una Zona Speciale.');
         }
       }
 

@@ -8,8 +8,8 @@ import {
   getRosterTemplateById,
 } from '../entities';
 import type { MatchManager } from '../state';
-import type { SportRole } from '../types/game';
 import { AthleteTurntablePreview } from './AthleteTurntablePreview';
+import { type DraftRoleFilter, isDraftRoleFilter, splitAthleteName } from './formatters';
 import {
   escapeHtml,
   getAbilityIconSvg,
@@ -19,7 +19,7 @@ import {
   hexToCss,
 } from './icons';
 
-const ROLE_FILTERS: Array<{ id: 'ALL' | SportRole; label: string }> = [
+const ROLE_FILTERS: Array<{ id: DraftRoleFilter; label: string }> = [
   { id: 'ALL', label: 'Tutti' },
   { id: 'STRIKER', label: 'Striker' },
   { id: 'ENFORCER', label: 'Enforcer' },
@@ -54,15 +54,6 @@ const SYNERGY_DEFS: Array<{
   { key: 'control', label: 'Controllo', color: '#b84dff' },
   { key: 'support', label: 'Supporto', color: '#00ffa3' },
 ];
-
-function splitAthleteName(fullName: string, nickname: string): { realName: string; callsign: string } {
-  const quoted = `"${nickname}"`;
-  const cleaned = fullName.replace(quoted, '').replace(/\s+/g, ' ').trim();
-  return {
-    realName: cleaned || fullName,
-    callsign: nickname.toUpperCase(),
-  };
-}
 
 function getWeightClass(athlete: RosterAthleteTemplate): string {
   const mass = athlete.baseStats.maxHp + athlete.baseStats.for * 2 + athlete.baseStats.arm * 2.5;
@@ -122,12 +113,14 @@ function computeTeamSynergy(roster: ReadonlyArray<RosterAthleteTemplate>): TeamS
 export class DraftOverlay {
   private readonly root: HTMLElement;
   private readonly manager: MatchManager;
-  private activeRoleFilter: 'ALL' | SportRole = 'ALL';
+  private activeRoleFilter: DraftRoleFilter = 'ALL';
   private inspectedAthleteId: string = ROSTER_POOL[0]?.id ?? '';
   private previewCandidateId: string | null = null;
   private readonly previewHost: HTMLElement;
   private inspectorPreview: AthleteTurntablePreview | null = null;
   private slotResizeObserver: ResizeObserver | null = null;
+  private shellBuilt = false;
+  private inspectorShellBuilt = false;
 
   constructor(container: HTMLElement, manager: MatchManager) {
     this.manager = manager;
@@ -151,19 +144,18 @@ export class DraftOverlay {
     this.root.style.display = isVisible ? 'flex' : 'none';
     if (!isVisible) {
       this.disposePreview();
+      this.shellBuilt = false;
+      this.inspectorShellBuilt = false;
       return;
     }
 
-    this.previewHost.remove();
-    this.disconnectResizeObserver();
+    if (!this.shellBuilt) {
+      this.buildShell();
+      this.shellBuilt = true;
+    }
 
     const selectedRoster = this.manager.getDraftRoster('PLAYER');
     const selectedIds = new Set(selectedRoster.map((a) => a.id));
-    const creditsLeft = state.creditsRemaining.PLAYER;
-    const creditsSpent = DRAFT_BUDGET_CREDITS - creditsLeft;
-    const creditsSpentPct = Math.max(0, Math.min(100, (creditsSpent / DRAFT_BUDGET_CREDITS) * 100));
-    const isValid = this.manager.isDraftValid();
-
     const filteredPool =
       this.activeRoleFilter === 'ALL'
         ? ROSTER_POOL
@@ -180,56 +172,25 @@ export class DraftOverlay {
       this.previewCandidateId = null;
     }
 
+    this.updateHeader(state.creditsRemaining.PLAYER, selectedRoster.length);
+    this.updateFilterTabs();
+    this.updatePoolList(filteredPool, selectedIds, state.creditsRemaining.PLAYER);
+    this.updateDockPanel(selectedRoster);
+    this.updateInspectorPanel();
+    this.updateSynergyBars();
+  }
+
+  private buildShell(): void {
+    this.previewHost.remove();
+    this.disconnectResizeObserver();
+    this.inspectorShellBuilt = false;
+
     const filterTabsHtml = ROLE_FILTERS.map(
       (f) =>
         `<button type="button" class="draft-filter-pill ${
           this.activeRoleFilter === f.id ? 'is-active' : ''
         }" data-draft-filter="${f.id}">${escapeHtml(f.label)}</button>`,
     ).join('');
-
-    const poolRowsHtml = filteredPool
-      .map((athlete) => this.renderPoolRow(athlete, selectedIds.has(athlete.id), creditsLeft))
-      .join('');
-
-    const missingCount = Math.max(0, MIN_ROSTER_SIZE - selectedRoster.length);
-
-    const slotsHtml = Array.from({ length: MAX_ROSTER_SIZE }, (_, idx) => {
-      const athlete = selectedRoster[idx];
-      const isMandatory = idx < MIN_ROSTER_SIZE;
-      if (!athlete) {
-        return `
-          <div class="dock-slot dock-slot--empty ${isMandatory ? 'dock-slot--required' : ''}">
-            <div class="dock-slot__num">${idx + 1}</div>
-            <div class="dock-slot__empty-label">${isMandatory ? 'Slot Obbligatorio' : 'Slot Opzionale'}</div>
-          </div>
-        `;
-      }
-      const def = CLASS_DEFINITIONS[athlete.classId];
-      const accent = hexToCss(def.accentColorHex);
-      const { realName, callsign } = splitAthleteName(athlete.name, athlete.nickname);
-      return `
-        <div class="dock-slot dock-slot--filled" style="--slot-accent:${accent}" data-inspect-athlete="${athlete.id}">
-          <div class="dock-slot__icon" style="color:${accent}">${getRoleEmblemSvg(athlete.role, 18)}</div>
-          <div class="dock-slot__info">
-            <div class="dock-slot__name">${escapeHtml(realName)} <em class="callsign-inline" style="color:${accent}">"${escapeHtml(callsign)}"</em></div>
-            <div class="dock-slot__meta">${escapeHtml(athlete.roleLabel)} · <strong>${athlete.cost} CR</strong></div>
-          </div>
-          <button type="button" class="dock-slot__remove" data-draft-remove="${athlete.id}" title="Rimuovi dal roster" aria-label="Rimuovi ${escapeHtml(realName)}">
-            ${getActionIconSvg('CLOSE', 11)}
-          </button>
-        </div>
-      `;
-    }).join('');
-
-    const statusBadge = isValid
-      ? `<span class="core-hud__badge badge--ok">${getActionIconSvg('CHECK', 10)} Roster Valido</span>`
-      : `<span class="core-hud__badge badge--warn">Mancano ${missingCount}</span>`;
-
-    const creditTicksHtml = Array.from({ length: 10 }, (_, idx) => {
-      const threshold = (idx + 1) * 10;
-      const active = creditsSpentPct >= threshold - 4;
-      return `<i class="credit-tick ${active ? 'is-spent' : ''}"></i>`;
-    }).join('');
 
     this.root.innerHTML = `
       <div class="draft-shell hud-framed">
@@ -250,29 +211,26 @@ export class DraftOverlay {
             <div class="draft-budget-pill">
               <div class="draft-budget-pill__top">
                 <span>Crediti Residui</span>
-                <strong class="${creditsLeft < 130 ? 'text-warn' : 'text-cyan'}">${creditsLeft} <small>CR</small></strong>
+                <strong id="draft-credits-value" class="text-cyan">0 <small>CR</small></strong>
               </div>
-              <div class="draft-credit-ticks" aria-hidden="true">${creditTicksHtml}</div>
+              <div class="draft-credit-ticks" id="draft-credit-ticks" aria-hidden="true"></div>
             </div>
 
             <div class="draft-squad-counter">
               <span>Squadra</span>
-              <strong>${selectedRoster.length}<small>/${MAX_ROSTER_SIZE}</small></strong>
+              <strong id="draft-squad-count">0<small>/${MAX_ROSTER_SIZE}</small></strong>
             </div>
           </div>
         </header>
 
         <div class="draft-master-detail">
-          <!-- COLONNA SINISTRA: CARD ATLETA DA COLLEZIONE -->
           <section class="draft-list-col">
-            <div class="draft-filters">${filterTabsHtml}</div>
-            <div class="draft-athlete-list" id="draft-athlete-list">${poolRowsHtml}</div>
+            <div class="draft-filters" id="draft-filters">${filterTabsHtml}</div>
+            <div class="draft-athlete-list" id="draft-athlete-list"></div>
           </section>
 
-          <!-- COLONNA CENTRALE: VIEWPORT 3D & ISPETTORE TATTICO -->
           <section class="draft-inspector-col" id="draft-inspector-panel"></section>
 
-          <!-- COLONNA DESTRA: DOCK SQUADRA & BILANCIAMENTO DINAMICO -->
           <aside class="draft-dock-col">
             <div class="draft-dock-panel hud-framed">
               ${getCornerBracketsSvg('hud-corners-sm')}
@@ -281,10 +239,10 @@ export class DraftOverlay {
                   <h2>Il Tuo Roster</h2>
                   <span class="draft-dock-panel__sub">4 obbligatori · 2 opzionali</span>
                 </div>
-                ${statusBadge}
+                <span id="draft-roster-status"></span>
               </div>
 
-              <div class="dock-slots-list">${slotsHtml}</div>
+              <div class="dock-slots-list" id="draft-dock-slots"></div>
 
               <div class="draft-synergy" id="draft-synergy-panel">
                 <div class="draft-synergy__head">
@@ -297,13 +255,9 @@ export class DraftOverlay {
               <div class="draft-dock-actions">
                 <div class="draft-dock-actions__row">
                   <button type="button" class="hud-btn" data-draft-action="auto">Auto-Draft</button>
-                  <button type="button" class="hud-btn" data-draft-action="clear" ${
-                    selectedRoster.length === 0 ? 'disabled' : ''
-                  }>Svuota</button>
+                  <button type="button" class="hud-btn" id="draft-clear-btn" data-draft-action="clear">Svuota</button>
                 </div>
-                <button type="button" class="hud-btn hud-btn--primary hud-btn--icon draft-confirm-btn" data-draft-action="confirm" ${
-                  isValid ? '' : 'disabled'
-                }>
+                <button type="button" class="hud-btn hud-btn--primary hud-btn--icon draft-confirm-btn" id="draft-confirm-btn" data-draft-action="confirm">
                   <span>Scendi in Arena</span>
                   ${getActionIconSvg('ARROW_RIGHT', 15)}
                 </button>
@@ -313,9 +267,93 @@ export class DraftOverlay {
         </div>
       </div>
     `;
+  }
 
-    this.updateInspectorPanel();
-    this.updateSynergyBars();
+  private updateHeader(creditsLeft: number, squadCount: number): void {
+    const creditsSpent = DRAFT_BUDGET_CREDITS - creditsLeft;
+    const creditsSpentPct = Math.max(0, Math.min(100, (creditsSpent / DRAFT_BUDGET_CREDITS) * 100));
+    const creditsEl = this.root.querySelector<HTMLElement>('#draft-credits-value');
+    if (creditsEl) {
+      creditsEl.className = creditsLeft < 130 ? 'text-warn' : 'text-cyan';
+      creditsEl.innerHTML = `${creditsLeft} <small>CR</small>`;
+    }
+    const ticksEl = this.root.querySelector<HTMLElement>('#draft-credit-ticks');
+    if (ticksEl) {
+      ticksEl.innerHTML = Array.from({ length: 10 }, (_, idx) => {
+        const threshold = (idx + 1) * 10;
+        const active = creditsSpentPct >= threshold - 4;
+        return `<i class="credit-tick ${active ? 'is-spent' : ''}"></i>`;
+      }).join('');
+    }
+    const countEl = this.root.querySelector<HTMLElement>('#draft-squad-count');
+    if (countEl) {
+      countEl.innerHTML = `${squadCount}<small>/${MAX_ROSTER_SIZE}</small>`;
+    }
+  }
+
+  private updateFilterTabs(): void {
+    this.root.querySelectorAll<HTMLElement>('[data-draft-filter]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.draftFilter === this.activeRoleFilter);
+    });
+  }
+
+  private updatePoolList(
+    filteredPool: ReadonlyArray<RosterAthleteTemplate>,
+    selectedIds: ReadonlySet<string>,
+    creditsLeft: number,
+  ): void {
+    const listEl = this.root.querySelector<HTMLElement>('#draft-athlete-list');
+    if (!listEl) return;
+    listEl.innerHTML = filteredPool
+      .map((athlete) => this.renderPoolRow(athlete, selectedIds.has(athlete.id), creditsLeft))
+      .join('');
+  }
+
+  private updateDockPanel(selectedRoster: ReadonlyArray<RosterAthleteTemplate>): void {
+    const isValid = this.manager.isDraftValid();
+    const missingCount = Math.max(0, MIN_ROSTER_SIZE - selectedRoster.length);
+    const statusEl = this.root.querySelector<HTMLElement>('#draft-roster-status');
+    if (statusEl) {
+      statusEl.innerHTML = isValid
+        ? `<span class="core-hud__badge badge--ok">${getActionIconSvg('CHECK', 10)} Roster Valido</span>`
+        : `<span class="core-hud__badge badge--warn">Mancano ${missingCount}</span>`;
+    }
+
+    const slotsEl = this.root.querySelector<HTMLElement>('#draft-dock-slots');
+    if (slotsEl) {
+      slotsEl.innerHTML = Array.from({ length: MAX_ROSTER_SIZE }, (_, idx) => {
+        const athlete = selectedRoster[idx];
+        const isMandatory = idx < MIN_ROSTER_SIZE;
+        if (!athlete) {
+          return `
+            <div class="dock-slot dock-slot--empty ${isMandatory ? 'dock-slot--required' : ''}">
+              <div class="dock-slot__num">${idx + 1}</div>
+              <div class="dock-slot__empty-label">${isMandatory ? 'Slot Obbligatorio' : 'Slot Opzionale'}</div>
+            </div>
+          `;
+        }
+        const def = CLASS_DEFINITIONS[athlete.classId];
+        const accent = hexToCss(def.accentColorHex);
+        const { realName, callsign } = splitAthleteName(athlete.name, athlete.nickname);
+        return `
+          <div class="dock-slot dock-slot--filled" style="--slot-accent:${accent}" data-inspect-athlete="${athlete.id}">
+            <div class="dock-slot__icon" style="color:${accent}">${getRoleEmblemSvg(athlete.role, 18)}</div>
+            <div class="dock-slot__info">
+              <div class="dock-slot__name">${escapeHtml(realName)} <em class="callsign-inline" style="color:${accent}">"${escapeHtml(callsign)}"</em></div>
+              <div class="dock-slot__meta">${escapeHtml(athlete.roleLabel)} · <strong>${athlete.cost} CR</strong></div>
+            </div>
+            <button type="button" class="dock-slot__remove" data-draft-remove="${athlete.id}" title="Rimuovi dal roster" aria-label="Rimuovi ${escapeHtml(realName)}">
+              ${getActionIconSvg('CLOSE', 11)}
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const clearBtn = this.root.querySelector<HTMLButtonElement>('#draft-clear-btn');
+    if (clearBtn) clearBtn.disabled = selectedRoster.length === 0;
+    const confirmBtn = this.root.querySelector<HTMLButtonElement>('#draft-confirm-btn');
+    if (confirmBtn) confirmBtn.disabled = !isValid;
   }
 
   private renderSynergyRow(key: keyof TeamSynergyMetrics, label: string, color: string): string {
@@ -534,107 +572,151 @@ export class DraftOverlay {
       ctaHtml = `<button type="button" class="hud-btn draft-inspector-cta" disabled>${escapeHtml(reason)}</button>`;
     }
 
-    this.previewHost.remove();
-    this.disconnectResizeObserver();
+    if (!this.inspectorShellBuilt) {
+      panel.innerHTML = `
+        <div class="draft-inspector-card hud-framed" id="draft-inspector-card" style="--card-accent:${accent}">
+          ${getCornerBracketsSvg()}
+          <div class="draft-inspector-header">
+            <div class="draft-inspector-role">
+              <span class="role-icon-badge role-icon-badge--lg" id="insp-role-badge"></span>
+              <div>
+                <div class="draft-inspector-class" id="insp-class"></div>
+                <h2 class="draft-inspector-name" id="insp-name"></h2>
+              </div>
+            </div>
+            <div class="cost-diamond-pill cost-diamond-pill--lg" id="insp-cost"></div>
+          </div>
 
-    panel.innerHTML = `
-      <div class="draft-inspector-card hud-framed" style="--card-accent:${accent}">
-        ${getCornerBracketsSvg()}
-        <div class="draft-inspector-header">
-          <div class="draft-inspector-role">
-            <span class="role-icon-badge role-icon-badge--lg" style="color:${accent};border-color:${accent}99">${getRoleEmblemSvg(athlete.role, 24)}</span>
-            <div>
-              <div class="draft-inspector-class" style="color:${accent}">${escapeHtml(def.displayName)} // ${escapeHtml(athlete.roleLabel)}</div>
-              <h2 class="draft-inspector-name">
-                ${escapeHtml(realName)}
-                <span class="draft-inspector-callsign" style="color:${accent}">"${escapeHtml(callsign)}"</span>
-              </h2>
+          <div class="draft-showcase">
+            <div class="draft-showcase__glow" id="insp-glow"></div>
+            <div class="draft-showcase__hud" aria-hidden="true">
+              <span class="tele-corner tele-corner--tl"></span>
+              <span class="tele-corner tele-corner--tr"></span>
+              <span class="tele-corner tele-corner--bl"></span>
+              <span class="tele-corner tele-corner--br"></span>
+              <span class="tele-tag tele-tag--tl" id="insp-tele-tl"></span>
+              <span class="tele-tag tele-tag--tr" id="insp-tele-tr"></span>
+              <span class="tele-tag tele-tag--bl" id="insp-tele-bl"></span>
+              <span class="tele-axis tele-axis--l"></span>
+              <span class="tele-axis tele-axis--r"></span>
+            </div>
+            <div class="draft-showcase__slot" id="draft-inspector-3d-slot"></div>
+            <div class="draft-showcase__hint">
+              ${getActionIconSvg('DRAG', 12)}
+              <span>Trascina per ruotare</span>
             </div>
           </div>
-          <div class="cost-diamond-pill cost-diamond-pill--lg">
-            <strong>${athlete.cost}</strong><small>CR</small>
-          </div>
+
+          <p class="draft-inspector-desc" id="insp-desc"></p>
+          <div class="inspector-stats-grid" id="insp-stats"></div>
+          <div class="inspector-abilities" id="insp-abilities"></div>
+          <div class="draft-inspector-footer" id="insp-footer"></div>
         </div>
+      `;
 
-        <div class="draft-showcase">
-          <div class="draft-showcase__glow" style="background:radial-gradient(circle, ${accent}2e 0%, transparent 72%)"></div>
-          <div class="draft-showcase__hud" aria-hidden="true">
-            <span class="tele-corner tele-corner--tl"></span>
-            <span class="tele-corner tele-corner--tr"></span>
-            <span class="tele-corner tele-corner--bl"></span>
-            <span class="tele-corner tele-corner--br"></span>
-            <span class="tele-tag tele-tag--tl">${sectorCode} // HOLO-BAY</span>
-            <span class="tele-tag tele-tag--tr">${weightClass}</span>
-            <span class="tele-tag tele-tag--bl">ID: ${escapeHtml(athlete.id.toUpperCase())}</span>
-            <span class="tele-axis tele-axis--l"></span>
-            <span class="tele-axis tele-axis--r"></span>
-          </div>
-          <div class="draft-showcase__slot" id="draft-inspector-3d-slot"></div>
-          <div class="draft-showcase__hint">
-            ${getActionIconSvg('DRAG', 12)}
-            <span>Trascina per ruotare</span>
-          </div>
-        </div>
+      const slot = panel.querySelector<HTMLElement>('#draft-inspector-3d-slot');
+      if (slot) {
+        slot.appendChild(this.previewHost);
+        const stageW = Math.max(Math.round(slot.clientWidth || 440), 240);
+        const stageH = Math.max(Math.round(slot.clientHeight || 210), 140);
+        if (!this.inspectorPreview) {
+          this.inspectorPreview = new AthleteTurntablePreview({
+            container: this.previewHost,
+            athleteId: athlete.id,
+            team: 'PLAYER',
+            width: stageW,
+            height: stageH,
+            autoRotateSpeed: 0.65,
+            interactive: true,
+          });
+        } else {
+          this.inspectorPreview.setSize(stageW, stageH);
+          this.inspectorPreview.setAthlete(athlete.id, 'PLAYER');
+        }
 
-        <p class="draft-inspector-desc">${escapeHtml(athlete.description)}</p>
-
-        <div class="inspector-stats-grid">
-          ${this.renderSegmentedStatRow('HP', stats.maxHp, STAT_MAX.hp, '#00ffa3')}
-          ${this.renderSegmentedStatRow('MOV', stats.mov, STAT_MAX.mov, '#00f0ff')}
-          ${this.renderSegmentedStatRow('FOR', stats.for, STAT_MAX.for, '#ff6b35')}
-          ${this.renderSegmentedStatRow('AGI', stats.agi, STAT_MAX.agi, '#ffd54f')}
-          ${this.renderSegmentedStatRow('ARM', stats.arm, STAT_MAX.arm, '#b84dff', getActionIconSvg('SHIELD_ARM', 11))}
-        </div>
-
-        <div class="inspector-abilities">
-          <div class="inspector-ability inspector-ability--active">
-            <div class="inspector-ability__head">
-              <span class="inspector-ability__icon">${getAbilityIconSvg(active.id, 18)}</span>
-              <span class="tag-active">ATTIVA</span>
-              <strong>${escapeHtml(active.name)}</strong>
-              <span class="inspector-ability__meta">CD ${active.cooldown} · R${active.range}</span>
-            </div>
-            <p>${escapeHtml(active.description)}</p>
-          </div>
-
-          <div class="inspector-ability inspector-ability--passive">
-            <div class="inspector-ability__head">
-              <span class="inspector-ability__icon inspector-ability__icon--passive">${getActionIconSvg('PASSIVE', 15)}</span>
-              <span class="tag-passive">PASSIVA</span>
-              <strong>${escapeHtml(athlete.passive.name)}</strong>
-            </div>
-            <p>${escapeHtml(athlete.passive.description)}</p>
-          </div>
-        </div>
-
-        <div class="draft-inspector-footer">${ctaHtml}</div>
-      </div>
-    `;
-
-    const slot = panel.querySelector<HTMLElement>('#draft-inspector-3d-slot');
-    if (slot) {
-      slot.appendChild(this.previewHost);
-      const stageW = Math.max(Math.round(slot.clientWidth || 440), 240);
-      const stageH = Math.max(Math.round(slot.clientHeight || 210), 140);
-      if (!this.inspectorPreview) {
-        this.inspectorPreview = new AthleteTurntablePreview({
-          container: this.previewHost,
-          athleteId: athlete.id,
-          team: 'PLAYER',
-          width: stageW,
-          height: stageH,
-          autoRotateSpeed: 0.65,
-          interactive: true,
-        });
-      } else {
-        this.inspectorPreview.setSize(stageW, stageH);
-        this.inspectorPreview.setAthlete(athlete.id, 'PLAYER');
+        if (typeof ResizeObserver !== 'undefined' && !this.slotResizeObserver) {
+          this.slotResizeObserver = new ResizeObserver(() => this.syncPreviewSize());
+          this.slotResizeObserver.observe(slot);
+        }
       }
+      this.inspectorShellBuilt = true;
+    }
 
-      if (typeof ResizeObserver !== 'undefined') {
-        this.slotResizeObserver = new ResizeObserver(() => this.syncPreviewSize());
-        this.slotResizeObserver.observe(slot);
-      }
+    const card = panel.querySelector<HTMLElement>('#draft-inspector-card');
+    if (card) card.style.setProperty('--card-accent', accent);
+
+    const roleBadge = panel.querySelector<HTMLElement>('#insp-role-badge');
+    if (roleBadge) {
+      roleBadge.style.color = accent;
+      roleBadge.style.borderColor = `${accent}99`;
+      roleBadge.innerHTML = getRoleEmblemSvg(athlete.role, 24);
+    }
+    const classEl = panel.querySelector<HTMLElement>('#insp-class');
+    if (classEl) {
+      classEl.style.color = accent;
+      classEl.textContent = `${def.displayName} // ${athlete.roleLabel}`;
+    }
+    const nameEl = panel.querySelector<HTMLElement>('#insp-name');
+    if (nameEl) {
+      nameEl.innerHTML = `${escapeHtml(realName)} <span class="draft-inspector-callsign" style="color:${accent}">"${escapeHtml(callsign)}"</span>`;
+    }
+    const costEl = panel.querySelector<HTMLElement>('#insp-cost');
+    if (costEl) costEl.innerHTML = `<strong>${athlete.cost}</strong><small>CR</small>`;
+
+    const glowEl = panel.querySelector<HTMLElement>('#insp-glow');
+    if (glowEl) {
+      glowEl.style.background = `radial-gradient(circle, ${accent}2e 0%, transparent 72%)`;
+    }
+    const tl = panel.querySelector<HTMLElement>('#insp-tele-tl');
+    if (tl) tl.textContent = `${sectorCode} // HOLO-BAY`;
+    const tr = panel.querySelector<HTMLElement>('#insp-tele-tr');
+    if (tr) tr.textContent = weightClass;
+    const bl = panel.querySelector<HTMLElement>('#insp-tele-bl');
+    if (bl) bl.textContent = `ID: ${athlete.id.toUpperCase()}`;
+
+    const descEl = panel.querySelector<HTMLElement>('#insp-desc');
+    if (descEl) descEl.textContent = athlete.description;
+
+    const statsEl = panel.querySelector<HTMLElement>('#insp-stats');
+    if (statsEl) {
+      statsEl.innerHTML = `
+        ${this.renderSegmentedStatRow('HP', stats.maxHp, STAT_MAX.hp, '#00ffa3')}
+        ${this.renderSegmentedStatRow('MOV', stats.mov, STAT_MAX.mov, '#00f0ff')}
+        ${this.renderSegmentedStatRow('FOR', stats.for, STAT_MAX.for, '#ff6b35')}
+        ${this.renderSegmentedStatRow('AGI', stats.agi, STAT_MAX.agi, '#ffd54f')}
+        ${this.renderSegmentedStatRow('ARM', stats.arm, STAT_MAX.arm, '#b84dff', getActionIconSvg('SHIELD_ARM', 11))}
+      `;
+    }
+
+    const abilitiesEl = panel.querySelector<HTMLElement>('#insp-abilities');
+    if (abilitiesEl) {
+      abilitiesEl.innerHTML = `
+        <div class="inspector-ability inspector-ability--active">
+          <div class="inspector-ability__head">
+            <span class="inspector-ability__icon">${getAbilityIconSvg(active.id, 18)}</span>
+            <span class="tag-active">ATTIVA</span>
+            <strong>${escapeHtml(active.name)}</strong>
+            <span class="inspector-ability__meta">CD ${active.cooldown} · R${active.range}</span>
+          </div>
+          <p>${escapeHtml(active.description)}</p>
+        </div>
+
+        <div class="inspector-ability inspector-ability--passive">
+          <div class="inspector-ability__head">
+            <span class="inspector-ability__icon inspector-ability__icon--passive">${getActionIconSvg('PASSIVE', 15)}</span>
+            <span class="tag-passive">PASSIVA</span>
+            <strong>${escapeHtml(athlete.passive.name)}</strong>
+          </div>
+          <p>${escapeHtml(athlete.passive.description)}</p>
+        </div>
+      `;
+    }
+
+    const footerEl = panel.querySelector<HTMLElement>('#insp-footer');
+    if (footerEl) footerEl.innerHTML = ctaHtml;
+
+    if (this.inspectorPreview) {
+      this.inspectorPreview.setAthlete(athlete.id, 'PLAYER');
     }
   }
 
@@ -700,8 +782,8 @@ export class DraftOverlay {
     if (!target) return;
 
     const filterBtn = target.closest<HTMLElement>('[data-draft-filter]');
-    if (filterBtn?.dataset.draftFilter) {
-      this.activeRoleFilter = filterBtn.dataset.draftFilter as 'ALL' | SportRole;
+    if (filterBtn && isDraftRoleFilter(filterBtn.dataset.draftFilter)) {
+      this.activeRoleFilter = filterBtn.dataset.draftFilter;
       this.previewCandidateId = null;
       this.render();
       return;

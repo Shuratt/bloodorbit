@@ -81,6 +81,7 @@ export {
   executeAbility,
   executeUnitMove,
   getAbilityValidTargets,
+  previewAbility,
   tickMirageDecoys,
   tickTeamTurnEnd,
   tickTeamTurnStart,
@@ -89,7 +90,9 @@ export {
 export type {
   AbilityExecutionOptions,
   AbilityExecutionResult,
+  AbilityPreview,
   AbilityStruckTarget,
+  AbilityTargetPreview,
   ArcaneNodeTriggerEvent,
   MoveExecutionOptions,
   MoveExecutionResult,

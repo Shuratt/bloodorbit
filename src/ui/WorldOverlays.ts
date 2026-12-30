@@ -2,12 +2,15 @@ import * as THREE from 'three';
 import { SPECIAL_ZONE_SPECS, type PathStep, getTile, gridToWorld } from '../board';
 import type { UnitVisualHandle } from '../entities';
 import {
-  calculateDodgeChance,
   evaluateFlagPass,
+  evaluatePathDodgeProfile,
   getDecoyAt,
+  getEffectiveFor,
   getUnitAt,
   isUnitOnField,
+  previewAbility,
   previewBlock,
+  previewPush,
 } from '../rules';
 import type { MatchManager } from '../state';
 import type { GridCoord, UnitInstance } from '../types/game';
@@ -36,6 +39,7 @@ export interface PathBadgeData {
   coord: GridCoord;
   elevation: number;
   dodgePercent: number | null;
+  dodgeChecks: number;
   hasFallRisk: boolean;
   impactDamage: number;
   climbCount: number;
@@ -120,8 +124,16 @@ export class WorldOverlays {
     }
 
     const state = this.manager.getState();
-    let minDodge: number | null = null;
-    let prevCoord: GridCoord = selectedUnit.position;
+    const dodgeProfile = evaluatePathDodgeProfile(
+      state.board,
+      state.units,
+      selectedUnit,
+      selectedUnit.position,
+      pathSteps,
+      state.decoys,
+    );
+    const minDodge = dodgeProfile.dodgeChecks > 0 ? dodgeProfile.combinedSuccessPercent : null;
+
     let hasFallRisk = false;
     let impactDamage = 0;
     let climbCount = 0;
@@ -130,20 +142,6 @@ export class WorldOverlays {
     let hasPlasma = false;
 
     for (const step of pathSteps) {
-      if (step.moveKind !== 'WARP_CONDUIT' && step.moveKind !== 'JUMP_PAD') {
-        const dodge = calculateDodgeChance(
-          state.board,
-          state.units,
-          selectedUnit,
-          prevCoord,
-          step.coord,
-          state.decoys,
-        );
-        if (dodge.required) {
-          minDodge =
-            minDodge === null ? dodge.chancePercent : Math.min(minDodge, dodge.chancePercent);
-        }
-      }
       if (step.triggersFallRisk) {
         hasFallRisk = true;
         impactDamage += step.impactDamage;
@@ -154,8 +152,6 @@ export class WorldOverlays {
       if (step.moveKind === 'JUMP_PAD') viaJump = true;
       if (step.moveKind === 'WARP_CONDUIT') viaWarp = true;
       if (step.specialZoneTriggered === 'PLASMA_HAZARD') hasPlasma = true;
-
-      prevCoord = step.coord;
     }
 
     const destStep = pathSteps[pathSteps.length - 1]!;
@@ -163,6 +159,7 @@ export class WorldOverlays {
       coord: { ...destStep.coord },
       elevation: destStep.elevation,
       dodgePercent: minDodge,
+      dodgeChecks: dodgeProfile.dodgeChecks,
       hasFallRisk,
       impactDamage,
       climbCount,
@@ -379,7 +376,8 @@ export class WorldOverlays {
       const p = this.activePathBadge;
       if (p.dodgePercent !== null) {
         const cls = p.dodgePercent >= 70 ? 'wbadge--ok' : p.dodgePercent >= 45 ? 'wbadge--warn' : 'wbadge--danger';
-        badges.push(`<span class="wbadge ${cls}">${getActionIconSvg('DODGE_DIE', 11)} Schivata ${p.dodgePercent}%</span>`);
+        const checksSuffix = p.dodgeChecks > 1 ? ` (${p.dodgeChecks}×)` : '';
+        badges.push(`<span class="wbadge ${cls}">${getActionIconSvg('DODGE_DIE', 11)} Schivata ${p.dodgePercent}%${checksSuffix}</span>`);
       }
       if (p.hasFallRisk) {
         badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('BOLT_FALL', 11)} Caduta -${p.impactDamage} HP</span>`);
@@ -406,17 +404,51 @@ export class WorldOverlays {
         badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('ABILITY', 11)} Mirage Decoy (TZ)</span>`);
       }
 
-      if (selected && selected.team === 'PLAYER' && isUnitOnField(selected) && hoveredUnit) {
-        if (mode === 'BLOCK' && hoveredUnit.team === 'AI') {
+      if (selected && selected.team === 'PLAYER' && isUnitOnField(selected)) {
+        if (mode === 'BLOCK' && hoveredUnit && hoveredUnit.team === 'AI') {
           const prev = previewBlock(state.units, selected, hoveredUnit, state.flags);
           if (prev.valid) {
+            const simDef: UnitInstance = {
+              ...hoveredUnit,
+              stats: { ...hoveredUnit.stats, hp: Math.max(0, hoveredUnit.stats.hp - prev.expectedDamage) },
+            };
+            const pushPrev =
+              simDef.stats.hp > 0
+                ? previewPush(state.board, state.units, selected.position, simDef, {
+                    stepsCount: 1,
+                    attackerEffectiveFor: getEffectiveFor(selected, state.flags),
+                    decoys: state.decoys,
+                    flags: state.flags,
+                  })
+                : null;
+            const totalDmg =
+              prev.expectedDamage +
+              (pushPrev ? pushPrev.fallDamage + pushPrev.crushDamage + pushPrev.plasmaDamage : 0);
+            const willKO = totalDmg >= hoveredUnit.stats.hp;
+
             badges.push(
-              `<span class="wbadge wbadge--danger">${getActionIconSvg('BLOCK', 11)} ${prev.expectedDamage} DMG · KD ${prev.knockdownChancePercent}%${
+              `<span class="wbadge wbadge--danger">${getActionIconSvg('BLOCK', 11)} ${totalDmg} DMG · KD ${prev.knockdownChancePercent}%${
                 prev.reactivePlatingReflectDamage > 0 ? ' · Rifl -1' : ''
               }</span>`,
             );
+            if (willKO) {
+              badges.push(`<span class="wbadge wbadge--ko">${getActionIconSvg('KO', 11)} KO!</span>`);
+            }
+            if (prev.heavyChassisBlocksPush) {
+              badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('SHIELD_ARM', 11)} Heavy Chassis</span>`);
+            } else if (pushPrev) {
+              if (pushPrev.fallDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--warn">${getActionIconSvg('BOLT_FALL', 11)} Caduta -${pushPrev.fallDamage}</span>`);
+              }
+              if (pushPrev.plasmaDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('PLASMA', 11)} Plasma -${pushPrev.plasmaDamage}</span>`);
+              }
+              if (pushPrev.crushDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--warn">${getActionIconSvg('BLOCK', 11)} Impatto -${pushPrev.crushDamage}</span>`);
+              }
+            }
           }
-        } else if (mode === 'PASS' && hoveredUnit.team === 'PLAYER' && hoveredUnit.id !== selected.id) {
+        } else if (mode === 'PASS' && hoveredUnit && hoveredUnit.team === 'PLAYER' && hoveredUnit.id !== selected.id) {
           const passEval = evaluateFlagPass(state.board, state.units, selected, hoveredUnit, {
             decoys: state.decoys,
           });
@@ -424,6 +456,77 @@ export class WorldOverlays {
             badges.push(
               `<span class="wbadge wbadge--gold">${getActionIconSvg('PASS', 11)} ${passEval.isHandoff ? 'Handoff 100%' : `Pass ${passEval.chancePercent}%`}</span>`,
             );
+          } else if (passEval.reason?.includes('Linea di Vista')) {
+            badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('PASS', 11)} LoS ostruita</span>`);
+          }
+        } else if (mode === 'ABILITY') {
+          const abPrev = previewAbility(state.board, state.units, state.flags, selected, {
+            targetCoord: this.hoveredCoord,
+            targetUnit: hoveredUnit,
+            tectonicMode: this.manager.getTectonicMode(),
+            decoys: state.decoys,
+          });
+          if (abPrev.valid) {
+            if (abPrev.abilityId === 'mag_cannon_pass' && abPrev.passEvaluation) {
+              badges.push(
+                `<span class="wbadge wbadge--gold">${getActionIconSvg('PASS', 11)} Mag ${abPrev.passEvaluation.chancePercent}%</span>`,
+              );
+            } else if (abPrev.abilityId === 'tectonic_holo_block') {
+              const label = abPrev.createsBarrier
+                ? 'Barriera 2T'
+                : `${abPrev.tectonicMode === 'RAISE' ? '+1' : '-1'} -> h${abPrev.resultingElevation}`;
+              badges.push(`<span class="wbadge wbadge--violet">${getActionIconSvg('ELEVATION', 11)} ${label}</span>`);
+              if (abPrev.specialZoneWarning) {
+                badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('INFO', 10)} Zona attiva</span>`);
+              }
+            } else if (abPrev.abilityId === 'phase_swap') {
+              badges.push(
+                `<span class="wbadge wbadge--violet">${getActionIconSvg('WARP', 11)} Swap${abPrev.armBonus ? ' · +1 ARM' : ''}</span>`,
+              );
+              if (abPrev.casterPlasmaDamage > 0 || abPrev.plasmaDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('PLASMA', 11)} Plasma -3</span>`);
+              }
+            } else if (abPrev.abilityId === 'blink_skate') {
+              badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('JUMP', 11)} Blink -> h${abPrev.landingElevation}</span>`);
+              if (abPrev.casterPlasmaDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('PLASMA', 11)} Plasma -${abPrev.casterPlasmaDamage}</span>`);
+              }
+            } else if (abPrev.abilityId === 'mirage_decoy') {
+              badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('ABILITY', 11)} Esca TZ (1T)</span>`);
+            } else if (abPrev.abilityId === 'seismic_stomp') {
+              badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('ABILITY', 11)} ${abPrev.targets.length} bers · ${abPrev.totalDamage} DMG</span>`);
+              if (abPrev.willKO) {
+                badges.push(`<span class="wbadge wbadge--ko">${getActionIconSvg('KO', 11)} KO!</span>`);
+              }
+            } else {
+              if (abPrev.totalDamage > 0) {
+                badges.push(
+                  `<span class="wbadge wbadge--danger">${getActionIconSvg('ABILITY', 11)} ${abPrev.totalDamage} DMG${abPrev.movPenalty > 0 ? ` · -${abPrev.movPenalty} MOV` : ''}</span>`,
+                );
+              } else if (abPrev.pushedTo) {
+                badges.push(
+                  `<span class="wbadge wbadge--violet">${getActionIconSvg('ABILITY', 11)} Pull (${abPrev.pushedTo.x},${abPrev.pushedTo.z})</span>`,
+                );
+              }
+              if (abPrev.willKO) {
+                badges.push(`<span class="wbadge wbadge--ko">${getActionIconSvg('KO', 11)} KO!</span>`);
+              }
+              if (abPrev.heavyChassisBlocked) {
+                badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('SHIELD_ARM', 11)} Heavy Chassis</span>`);
+              }
+              if (abPrev.fallDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--warn">${getActionIconSvg('BOLT_FALL', 11)} Caduta -${abPrev.fallDamage}</span>`);
+              }
+              if (abPrev.plasmaDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('PLASMA', 11)} Plasma -${abPrev.plasmaDamage}</span>`);
+              }
+              if (abPrev.reactivePlatingReflectDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--warn">${getActionIconSvg('PLASMA', 11)} Rifl -${abPrev.reactivePlatingReflectDamage}</span>`);
+              }
+              if (abPrev.casterPlasmaDamage > 0) {
+                badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('PLASMA', 11)} Atterr. Plasma -${abPrev.casterPlasmaDamage}</span>`);
+              }
+            }
           }
         }
       }
