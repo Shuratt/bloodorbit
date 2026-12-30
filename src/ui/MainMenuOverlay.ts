@@ -1,5 +1,6 @@
-import { SPECIAL_ZONE_SPECS } from '../board';
+import { ARENA_PRESETS, ARENA_PRESET_ORDER, SPECIAL_ZONE_SPECS } from '../board';
 import { CLASS_DEFINITIONS, ROSTER_POOL } from '../entities';
+import { OVERDRIVE_TURN_THRESHOLD } from '../rules';
 import type { MatchManager } from '../state';
 import { type CodexTabId, isCodexTab, splitAthleteName } from './formatters';
 import {
@@ -167,6 +168,29 @@ export class MainMenuOverlay {
               <li><strong>High Ground</strong>: bonus offensivo e controllo visuale sulle corsie inferiori.</li>
               <li><strong>Tackle Zones</strong>: sganciarsi da un nemico adiacente richiede un test di <strong>Schivata %</strong> basato su <code>AGI</code>.</li>
               <li><strong>Knockdown &amp; KO</strong>: spinte giù dai dislivelli o su Plasma infliggono danni extra.</li>
+            </ul>
+          </article>
+
+          <article class="codex-card hud-framed">
+            ${getCornerBracketsSvg()}
+            <h3>${getActionIconSvg('GRID', 15)} 3 Arene Simmetriche (Best of 3)</h3>
+            <p>Ogni round del Best of 3 ruota automaticamente un’arena <strong>16×10</strong> simmetrica a 180°:</p>
+            <ul class="codex-list codex-arenas-list">
+              ${ARENA_PRESET_ORDER.map((id, idx) => {
+                const preset = ARENA_PRESETS[id];
+                return `<li><strong>R${idx + 1} · ${escapeHtml(preset.name)}</strong>: ${escapeHtml(preset.description)}</li>`;
+              }).join('')}
+            </ul>
+          </article>
+
+          <article class="codex-card hud-framed">
+            ${getCornerBracketsSvg()}
+            <h3>${getActionIconSvg('PLASMA', 15)} Arena Overdrive (Anti-Stallo)</h3>
+            <p>Se un round si protrae fino al <strong>Turno ${OVERDRIVE_TURN_THRESHOLD}</strong>, l’arena entra automaticamente in modalità <strong>Overdrive</strong> per forzare scontri risolutivi:</p>
+            <ul class="codex-list">
+              <li><strong>+1 Danno Plasma</strong>: le caselle <em>Plasma Hazard</em> infliggono <code>4</code> danni diretti invece di <code>3</code>.</li>
+              <li><strong>+1 MOV Portatore</strong>: qualsiasi atleta che trasporta la bandiera ottiene movimento bonus.</li>
+              <li><strong>-1 ARM Effettiva</strong>: tutte le armature calano di 1 punto (minimo <code>0</code>) fino alla fine del round.</li>
             </ul>
           </article>
 

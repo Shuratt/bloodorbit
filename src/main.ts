@@ -30,6 +30,7 @@ import {
   buildOccupiedCoordsSet,
   evaluateFlagPass,
   getEffectiveFor,
+  getEffectivePlasmaDamage,
   getTackleZoneTiles,
   getUnitAt,
   getUnitById,
@@ -502,7 +503,13 @@ function bootstrap(): () => void {
     // 1. Anteprima 3D BLOCK (spinta, caduta, plasma, crush, KO, Heavy Chassis)
     if (mode === 'BLOCK' && hoveredUnit && hoveredUnit.team === 'AI') {
       arenaView.setPathPreview(null, null);
-      const blkPrev = previewBlock(state.units, selected, hoveredUnit, state.flags);
+      const blkPrev = previewBlock(
+        state.units,
+        selected,
+        hoveredUnit,
+        state.flags,
+        state.isOverdriveActive,
+      );
       if (blkPrev.valid) {
         const simDef = {
           ...hoveredUnit,
@@ -518,6 +525,7 @@ function bootstrap(): () => void {
                 attackerEffectiveFor: getEffectiveFor(selected, state.flags),
                 decoys: state.decoys,
                 flags: state.flags,
+                isOverdrive: state.isOverdriveActive,
               })
             : null;
         const totalDmg =
@@ -570,6 +578,7 @@ function bootstrap(): () => void {
         targetUnit: hoveredUnit,
         tectonicMode: manager.getTectonicMode(),
         decoys: state.decoys,
+        isOverdrive: state.isOverdriveActive,
       });
 
       const needsLoS =
@@ -697,6 +706,7 @@ function bootstrap(): () => void {
       occupiedCoords: occupied,
       rollerBoostUsed: runtime.rollerBoostUsed,
       ignoreClimbPenalty: hasPassive(selected, 'feather_step'),
+      plasmaDamageOverride: getEffectivePlasmaDamage(state.isOverdriveActive),
     });
     const steps = pathRes?.path ?? info.path;
     arenaView.setPathPreview(selected.position, steps);

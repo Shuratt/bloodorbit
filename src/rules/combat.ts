@@ -1,6 +1,5 @@
 import { getFallImpactDamage } from '../board/constants';
 import { getDeployableTiles, getTile } from '../board/mapGenerator';
-import { SPECIAL_ZONE_SPECS } from '../board/specialZoneLogic';
 import type {
   ElevationLevel,
   FlagState,
@@ -22,6 +21,7 @@ import {
   getDecoyAt,
   getEffectiveArm,
   getEffectiveFor,
+  getEffectivePlasmaDamage,
   getUnitAt,
   hasPassive,
   isUnitActive,
@@ -47,6 +47,8 @@ export interface PushOptions {
   ignoreHeavyChassis?: boolean;
   decoys?: ReadonlyArray<MirageDecoy>;
   flags?: Record<TeamId, FlagState>;
+  /** Se true, applica il bonus +1 danno Plasma di Arena Overdrive. */
+  isOverdrive?: boolean;
 }
 
 export interface PushPreviewStep {
@@ -450,7 +452,7 @@ export function previewPush(
 
     let stepPlasmaDamage = 0;
     if (simulatedHp > 0 && chosenTile.specialZone === 'PLASMA_HAZARD') {
-      stepPlasmaDamage = SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3;
+      stepPlasmaDamage = getEffectivePlasmaDamage(options.isOverdrive);
       plasmaDamage += stepPlasmaDamage;
       simulatedHp = Math.max(0, simulatedHp - stepPlasmaDamage);
     }
@@ -665,6 +667,7 @@ export function previewBlock(
   attacker: UnitInstance,
   defender: UnitInstance,
   flags?: Record<TeamId, FlagState>,
+  isOverdrive = false,
 ): BlockPreview {
   if (!isUnitActive(attacker)) {
     return {
@@ -772,7 +775,7 @@ export function previewBlock(
   // Passiva Reactive Plating (Vexx): riflette 1 danno agli attaccanti in mischia
   const reactivePlatingReflectDamage = hasPassive(defender, 'reactive_plating') ? 1 : 0;
 
-  const armMitigation = Math.floor(getEffectiveArm(defender) / 2);
+  const armMitigation = Math.floor(getEffectiveArm(defender, isOverdrive) / 2);
 
   let expectedDamage: number;
   let pushChancePercent: number;
@@ -833,9 +836,10 @@ export function resolveBlock(
     rng?: RngFn;
     consumeAction?: boolean;
     decoys?: ReadonlyArray<MirageDecoy>;
+    isOverdrive?: boolean;
   } = {},
 ): BlockResult {
-  const preview = previewBlock(units, attacker, defender, flags);
+  const preview = previewBlock(units, attacker, defender, flags, options.isOverdrive);
   if (!preview.valid) {
     return {
       ...preview,
@@ -892,6 +896,7 @@ export function resolveBlock(
         stepsCount: 1,
         attackerEffectiveFor: attackerBaseFor,
         decoys: options.decoys,
+        isOverdrive: options.isOverdrive,
       });
       logs.push(...pushResult.logMessages);
       if (pushResult.knockedDown) {

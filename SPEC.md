@@ -36,13 +36,23 @@
      - Durante il proprio turno, il giocatore attivo può attivare **tutte le proprie unità** attive (non KO), ciascuna con **1 Movimento + 1 Azione** (Abilità, Placcaggio/Blocco, Passaggio Bandiera o Recupero).
      - Al termine delle attivazioni (o alla pressione di "Fine Turno"), la priorità passa all'avversario.
    - **Round End (`ROUND_END`)**:
-     - Quando viene segnato un punto, se il punteggio massimo è `< 2`, gli atleti KO recuperano/rientrano e il match torna alla **Fase B (Deployment)** per il round successivo.
+     - Quando viene segnato un punto, se il punteggio massimo è `< 2`, gli atleti KO recuperano/rientrano, l'arena ruota al preset successivo del Best of 3 (`CORE_SPIRE` -> `PLASMA_TRENCH` -> `TWIN_CONDUIT`), lo stato **Arena Overdrive** viene azzerato e il match torna alla **Fase B (Deployment)** per il round successivo.
      - Se un giocatore raggiunge **2 punti**, il match entra in **`MATCH_OVER`**.
+   - **Evento Anti-Stallo — Arena Overdrive**:
+     - Quando `turnNumber >= 10` nello stesso round, si attiva automaticamente **`isOverdriveActive`**:
+       - **`+1` danno `PLASMA_HAZARD`** (`4` danni diretti invece di `3`);
+       - **`+1 MOV`** a qualsiasi atleta che trasporta una bandiera;
+       - **`-1 ARM` effettiva** (minimo `0`) per tutte le unità fino alla fine del round.
+     - L'attivazione viene segnalata tramite banner dinamico, pill pulsante nell'HUD top bar e voce dedicata nel log tattico.
 
 ---
 
-## 4. Arena 3D & Mappa (16 × 10)
+## 4. Arena 3D, 3 Preset Best of 3 & Mappa (16 × 10)
 - **Dimensioni griglia**: `16` colonne (`x: 0..15`, asse orizzontale da sinistra `PLAYER` a destra `AI`) × `10` righe (`z: 0..9`).
+- **3 Preset Simmetrici a 180° (`createArenaBoard(presetId?: ArenaPresetId)`)** — ruotati automaticamente a ogni round del Best of 3 (default `'CORE_SPIRE'`):
+  1. **Core Spire (`CORE_SPIRE`, Round 1)**: arena bilanciata con guglia centrale `h=3`, corsie laterali `ROLLER_BOOST`, una coppia `WARP_CONDUIT` (`conduit-alpha`), `ARCANE_NODE`, `JUMP_PAD` e due griglie `PLASMA_HAZARD` per metà campo.
+  2. **Plasma Trench (`PLASMA_TRENCH`, Round 2)**: corridoi mediani saturi di `PLASMA_HAZARD` ai lati di una spina rialzata `h=2`, aggirabili tramite passerelle esterne alte `h=2` con `ARCANE_NODE`, `ROLLER_BOOST` e `JUMP_PAD`.
+  3. **Twin Conduit (`TWIN_CONDUIT`, Round 3)**: doppia coppia di portali `WARP_CONDUIT` (`conduit-alpha` e `conduit-beta`) per attacchi trasversali, due torri laterali `h=3`, `ARCANE_NODE` conteso e fossa centrale al plasma scavalcabile con `JUMP_PAD`.
 - **Verticalità (`ElevationLevel`)**: `0 | 1 | 2 | 3` livelli di elevazione.
   - Differenza di elevazione massima scalabile normalmente: `+1` (salita) o qualsiasi discesa controllata; salti superiori richiedono abilità o Jump Pad.
   - I blocchi **Pilastro** occupano la casella in modo permanente (non calpestabili, bloccano movimento e linee di tiro/passaggio).
@@ -109,5 +119,5 @@ Le 6 classi definiscono ruolo tattico e silhouette 3D, mentre **ciascuno dei 10 
 - `src/board/`: generazione arena 16×10, mesh elevazioni/pilastri, zone speciali, pathfinding 3D (`Feather-Step`, `MirageDecoy`).
 - `src/rules/`: catalogo classi/atleti, calcolo Tackle Zones / Dodge %, risoluzione delle 10 abilità attive/passive e combattimento.
 - `src/state/`: state machine del match (`MAIN_MENU` -> Draft -> Deployment -> IGOUGO -> Round Reset -> Match Over).
-- `src/ai/`: valutatore euristico e planner dell'IA per Draft, Deployment e turni CTF su tutti i 10 kit unici.
+- `src/ai/`: architettura IA modulare (`distanceMap.ts` con cache Dijkstra inversa, `scoring.ts`, `abilityEvaluators.ts` per i 10 kit unici, `AIDrafter.ts`, `AIDeployer.ts`, `AITurnController.ts`).
 - `src/ui/`: `MainMenuOverlay` con modali Codex/Controlli, `DraftOverlay` Master-Detail con `AthleteTurntablePreview`, `MatchHud` cyber-glass (banner dinamici, scheda atleta segmentata, barra azioni `1-6` con icone SVG e pill annullamento), `uiIcons.ts` e `WorldOverlays`.

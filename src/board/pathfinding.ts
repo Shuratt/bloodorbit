@@ -80,6 +80,8 @@ export interface PathfindingOptions {
   useSpecialZones?: boolean;
   /** Indica se il bonus Roller-Boost è già stato consumato nel turno corrente. */
   rollerBoostUsed?: boolean;
+  /** Override opzionale del danno diretto per `PLASMA_HAZARD` (es. +1 durante Arena Overdrive). */
+  plasmaDamageOverride?: number;
 }
 
 export interface LineOfSightOptions {
@@ -433,7 +435,8 @@ function expandNeighbors(
   const useSpecialZones = options.useSpecialZones ?? true;
   const occupied = options.occupiedCoords;
   const boostBonus = SPECIAL_ZONE_SPECS.ROLLER_BOOST.movBonus ?? 2;
-  const plasmaDamageSpec = SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3;
+  const plasmaDamageSpec =
+    options.plasmaDamageOverride ?? SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3;
   const currentBudget =
     movBudget + (!initialBoostUsed && current.usedBoost ? boostBonus : 0);
 

@@ -2322,6 +2322,49 @@ code {
   color: var(--text-muted);
 }
 
+.scoreboard-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.scoreboard-arena {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #8fd9ff;
+}
+
+.overdrive-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  color: #ffe2b8;
+  background: rgba(120, 26, 10, 0.78);
+  border: 1px solid rgba(255, 112, 32, 0.92);
+  clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+  box-shadow: 0 0 12px rgba(255, 77, 0, 0.55);
+  animation: overdrivePulse 1.25s ease-in-out infinite;
+}
+
+@keyframes overdrivePulse {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(255, 77, 0, 0.45);
+    border-color: rgba(255, 128, 48, 0.82);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(255, 45, 0, 0.88);
+    border-color: rgba(255, 200, 110, 1);
+  }
+}
+
 .scoreboard-phase {
   font-family: var(--font-display);
   font-size: 11px;
@@ -3164,6 +3207,13 @@ code {
   color: #e4bdff;
 }
 
+.log-entry--overdrive {
+  border-left-color: #ff6a00;
+  background: linear-gradient(90deg, rgba(96, 24, 6, 0.72), rgba(52, 16, 8, 0.58));
+  color: #ffd9a8;
+  font-weight: 600;
+}
+
 /* ============================================================================
    TARGHETTE 3D SUL CAMPO (WORLD OVERLAYS)
 ============================================================================ */
@@ -3466,6 +3516,10 @@ code {
   animation-duration: 2.2s;
 }
 
+.hud-dynamic-banner--overdrive.is-animate {
+  animation-duration: 2.3s;
+}
+
 @keyframes bannerSweep {
   0% { opacity: 0; transform: translate(-50%, -14px) scale(0.95); }
   16% { opacity: 1; transform: translate(-50%, 0) scale(1); }
@@ -3492,6 +3546,13 @@ code {
   border-top: 1px solid rgba(255, 212, 71, 0.9);
   border-bottom: 1px solid rgba(255, 212, 71, 0.9);
   box-shadow: 0 0 36px rgba(255, 212, 71, 0.45);
+}
+
+.hud-dynamic-banner--overdrive {
+  background: linear-gradient(90deg, rgba(72, 14, 6, 0.94), rgba(255, 92, 0, 0.42), rgba(72, 14, 6, 0.94));
+  border-top: 1px solid rgba(255, 130, 32, 0.96);
+  border-bottom: 1px solid rgba(255, 130, 32, 0.96);
+  box-shadow: 0 0 42px rgba(255, 77, 0, 0.6);
 }
 
 .hud-dynamic-banner__eyebrow {

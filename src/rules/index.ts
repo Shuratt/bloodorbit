@@ -1,4 +1,5 @@
 export {
+  OVERDRIVE_TURN_THRESHOLD,
   areAdjacent,
   buildOccupiedCoordsSet,
   chebyshevDistance,
@@ -7,6 +8,7 @@ export {
   getDecoyAt,
   getEffectiveArm,
   getEffectiveFor,
+  getEffectivePlasmaDamage,
   getEnemyTeam,
   getUnitAbilityId,
   getUnitAt,

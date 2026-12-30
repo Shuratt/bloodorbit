@@ -1,5 +1,5 @@
 import { getTile } from '../board/mapGenerator';
-import { coordKey } from '../board/specialZoneLogic';
+import { SPECIAL_ZONE_SPECS, coordKey } from '../board/specialZoneLogic';
 import { getUnitActiveAbility, getUnitPassive } from '../entities/rosterPool';
 import type {
   FlagState,
@@ -9,6 +9,14 @@ import type {
   TileData,
   UnitInstance,
 } from '../types/game';
+
+/** Turno nello stesso round a partire dal quale si attiva l'evento anti-stallo Arena Overdrive. */
+export const OVERDRIVE_TURN_THRESHOLD = 10;
+
+/** Restituisce il danno effettivo di `PLASMA_HAZARD` (+1 durante Arena Overdrive). */
+export function getEffectivePlasmaDamage(isOverdrive = false): number {
+  return (SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3) + (isOverdrive ? 1 : 0);
+}
 
 /** Sorgente casuale iniettabile per rendere deterministici i test delle regole. */
 export type RngFn = () => number;
@@ -35,8 +43,8 @@ export function hasPassive(
   return getUnitPassiveId(unit) === passiveId;
 }
 
-export function getEffectiveArm(unit: UnitInstance): number {
-  return unit.stats.arm + (unit.armBonus ?? 0);
+export function getEffectiveArm(unit: UnitInstance, isOverdrive = false): number {
+  return Math.max(0, unit.stats.arm + (unit.armBonus ?? 0) - (isOverdrive ? 1 : 0));
 }
 
 export function getEffectiveFor(
@@ -73,11 +81,13 @@ export function computeUnitTurnMovBudget(
   units: ReadonlyArray<UnitInstance>,
   unit: UnitInstance,
   latchedTailwindBonus = 0,
+  isOverdrive = false,
 ): number {
   const dynamicTailwind =
     !unit.hasMoved && !unit.hasActed && hasTailwindAuraSource(units, unit) ? 1 : 0;
   const tailwind = Math.max(latchedTailwindBonus, dynamicTailwind);
-  return Math.max(0, unit.stats.mov + tailwind - (unit.movPenalty ?? 0));
+  const overdriveCarrierBonus = isOverdrive && unit.hasFlag ? 1 : 0;
+  return Math.max(0, unit.stats.mov + tailwind + overdriveCarrierBonus - (unit.movPenalty ?? 0));
 }
 
 export function syncCarriedFlagPosition(

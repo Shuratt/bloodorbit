@@ -1,4 +1,4 @@
-import { SPECIAL_ZONE_SPECS, type PathStep, getTile } from '../board';
+import { ARENA_PRESETS, SPECIAL_ZONE_SPECS, type PathStep, getTile } from '../board';
 import { getClassDefinition, getUnitActiveAbility, getUnitPassive } from '../entities';
 import {
   evaluateFlagPass,
@@ -46,6 +46,9 @@ function phaseLabel(phase: string): string {
 
 function classifyLogEntry(entry: string): string {
   const lower = entry.toLowerCase();
+  if (lower.includes('overdrive')) {
+    return 'log-entry--overdrive';
+  }
   if (lower.includes('punto') || lower.includes('vittoria') || lower.includes('bandiera') || lower.includes('capture')) {
     return 'log-entry--flag';
   }
@@ -100,6 +103,7 @@ export class MatchHud {
 
   private lastBannerPhase: GamePhase | null = null;
   private lastBannerKey = '';
+  private lastOverdriveActive = false;
   private bannerEl: HTMLElement | null = null;
   private bannerTimer: number | null = null;
   private cdToastTimer: number | null = null;
@@ -182,7 +186,11 @@ export class MatchHud {
     }, 1250);
   }
 
-  public showBanner(title: string, subtitle: string, variant: 'player' | 'ai' | 'score'): void {
+  public showBanner(
+    title: string,
+    subtitle: string,
+    variant: 'player' | 'ai' | 'score' | 'overdrive',
+  ): void {
     if (!this.bannerEl) return;
     if (this.bannerTimer !== null) {
       window.clearTimeout(this.bannerTimer);
@@ -205,7 +213,7 @@ export class MatchHud {
         this.bannerEl.style.display = 'none';
       }
       this.bannerTimer = null;
-    }, variant === 'score' ? 2200 : 1450);
+    }, variant === 'score' || variant === 'overdrive' ? 2300 : 1450);
   }
 
   public render(): void {
@@ -216,6 +224,7 @@ export class MatchHud {
       this.disposePortraitPreview();
       this.lastBannerPhase = state.phase;
       this.lastBannerKey = '';
+      this.lastOverdriveActive = false;
       this.lastPortraitUnitId = null;
       this.lastPortraitHp = -1;
       if (this.bannerEl) {
@@ -224,9 +233,16 @@ export class MatchHud {
       return;
     }
 
-    const bannerKey = `${state.phase}-${state.roundNumber}-${state.turnNumber}-${state.scores.PLAYER}-${state.scores.AI}`;
+    const overdriveJustActivated = state.isOverdriveActive && !this.lastOverdriveActive;
+    const bannerKey = `${state.phase}-${state.roundNumber}-${state.turnNumber}-${state.scores.PLAYER}-${state.scores.AI}-${state.isOverdriveActive ? 1 : 0}`;
     if (bannerKey !== this.lastBannerKey) {
-      if (state.phase === 'PLAYER_TURN' && this.lastBannerPhase !== 'PLAYER_TURN') {
+      if (overdriveJustActivated) {
+        this.showBanner(
+          'ARENA OVERDRIVE',
+          '+1 PLASMA · +1 MOV PORTATORE · -1 ARM',
+          'overdrive',
+        );
+      } else if (state.phase === 'PLAYER_TURN' && this.lastBannerPhase !== 'PLAYER_TURN') {
         this.showBanner('TURNO PLAYER', `ROUND ${state.roundNumber} · TURNO ${state.turnNumber}`, 'player');
       } else if (state.phase === 'AI_TURN' && this.lastBannerPhase !== 'AI_TURN') {
         this.showBanner('TURNO IA', `ROUND ${state.roundNumber} · TURNO ${state.turnNumber}`, 'ai');
@@ -241,6 +257,7 @@ export class MatchHud {
       this.lastBannerPhase = state.phase;
       this.lastBannerKey = bannerKey;
     }
+    this.lastOverdriveActive = state.isOverdriveActive;
 
     const prevLogEl = this.root.querySelector<HTMLElement>('.tactical-log');
     const prevLogScrollTop = prevLogEl ? prevLogEl.scrollTop : 0;
@@ -387,6 +404,14 @@ export class MatchHud {
 
         <div class="scoreboard-center">
           <div class="scoreboard-round">R${state.roundNumber} · T${state.turnNumber} · BO3</div>
+          <div class="scoreboard-meta-row">
+            <span class="scoreboard-arena">${escapeHtml(ARENA_PRESETS[state.arenaPreset].shortLabel)}</span>
+            ${
+              state.isOverdriveActive
+                ? `<span class="overdrive-pill" title="Overdrive attivo: +1 danno Plasma, +1 MOV ai portatori, -1 ARM (min 0)">${getActionIconSvg('PLASMA', 10)} OVERDRIVE</span>`
+                : ''
+            }
+          </div>
           <div class="scoreboard-phase ${turnBadgeClass}">${phaseLabel(state.phase)}</div>
         </div>
 
@@ -472,7 +497,7 @@ export class MatchHud {
     const hpPct = Math.max(0, Math.min(100, (unit.stats.hp / unit.stats.maxHp) * 100));
     const hpCls = hpPct > 55 ? 'hp--ok' : hpPct > 28 ? 'hp--warn' : 'hp--danger';
     const effFor = getEffectiveFor(unit, state.flags);
-    const effArm = getEffectiveArm(unit);
+    const effArm = getEffectiveArm(unit, state.isOverdriveActive);
     const effMov =
       unit.team === state.activeTeam
         ? this.manager.getUnitAvailableMov(unit.id, false) || unit.stats.mov
@@ -814,7 +839,7 @@ export class MatchHud {
     const hoveredUnit = getUnitAt(state.units, this.hoveredCoord);
     if (hoveredUnit) {
       lines.push(
-        `<div><strong>${escapeHtml(hoveredUnit.name)}</strong> (${hoveredUnit.team}) · HP <b>${hoveredUnit.stats.hp}/${hoveredUnit.stats.maxHp}</b> · FOR <b>${getEffectiveFor(hoveredUnit, state.flags)}</b> · AGI <b>${hoveredUnit.stats.agi}</b> · ARM <b>${getEffectiveArm(hoveredUnit)}</b></div>`,
+        `<div><strong>${escapeHtml(hoveredUnit.name)}</strong> (${hoveredUnit.team}) · HP <b>${hoveredUnit.stats.hp}/${hoveredUnit.stats.maxHp}</b> · FOR <b>${getEffectiveFor(hoveredUnit, state.flags)}</b> · AGI <b>${hoveredUnit.stats.agi}</b> · ARM <b>${getEffectiveArm(hoveredUnit, state.isOverdriveActive)}</b></div>`,
       );
     }
 
@@ -829,7 +854,13 @@ export class MatchHud {
     if (state.phase === 'PLAYER_TURN' && selected && selected.team === 'PLAYER' && isUnitOnField(selected)) {
       const mode = this.manager.getCommandMode();
       if (mode === 'BLOCK' && hoveredUnit && hoveredUnit.team === 'AI') {
-        const prev = previewBlock(state.units, selected, hoveredUnit, state.flags);
+        const prev = previewBlock(
+          state.units,
+          selected,
+          hoveredUnit,
+          state.flags,
+          state.isOverdriveActive,
+        );
         if (prev.valid) {
           const simDef: UnitInstance = {
             ...hoveredUnit,
@@ -842,6 +873,7 @@ export class MatchHud {
                   attackerEffectiveFor: getEffectiveFor(selected, state.flags),
                   decoys: state.decoys,
                   flags: state.flags,
+                  isOverdrive: state.isOverdriveActive,
                 })
               : null;
           const hazardParts: string[] = [];
@@ -888,6 +920,7 @@ export class MatchHud {
           targetUnit: hoveredUnit,
           tectonicMode: this.manager.getTectonicMode(),
           decoys: state.decoys,
+          isOverdrive: state.isOverdriveActive,
         });
         if (abPrev.valid) {
           const details: string[] = [];

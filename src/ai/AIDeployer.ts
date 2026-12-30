@@ -221,6 +221,17 @@ export function computeAIDeployment(
     const distArcane = minDistanceToTiles(tile.coord, ownSideArcane);
     const distPlasma = minDistanceToTiles(tile.coord, analysis.plasmaTiles);
 
+    let adjacentClimbableHighCount = 0;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dz === 0) continue;
+        const n = getTile(board, { x: tile.coord.x + dx, z: tile.coord.z + dz });
+        if (n && !n.hasPillar && n.elevation - tile.elevation === 1) {
+          adjacentClimbableHighCount += 1;
+        }
+      }
+    }
+
     // Penalità leggera se si ammassano unità troppo vicine sulle retrovie senza motivo
     const crowdingPenalty = placedAll.reduce((acc, p) => {
       const d = chebyshevDistance(tile.coord, p.coord);
@@ -229,7 +240,6 @@ export function computeAIDeployment(
 
     switch (unit.role) {
       case 'WARDEN': {
-        // Sentinella davanti al Piedistallo Base (distanza ideale 2..3 sul fronte sinistro/centrale)
         let score = 20 - Math.abs(distToOwnFlag - 2.4) * 5.5;
         if (isBetweenCenterAndFlag) score += 7;
         score += chokeScore * 1.4;
@@ -240,33 +250,59 @@ export function computeAIDeployment(
       }
 
       case 'ENFORCER': {
-        // Prima linea ai colli di bottiglia centrali (x ~ 10..11, z centrale 2..7)
         const centerLaneBias = Math.max(0, 4 - Math.abs(tile.coord.z - 4.5));
         let score = forwardProgress * 2.6 + chokeScore * 2.8 + centerLaneBias * 1.8;
         score += tile.elevation * 2.8;
-        if (distPlasma <= 2) score += 3.5; // pronto a spingere i nemici nel plasma
+        if (distPlasma <= 2) score += 3.5;
         if (distToOwnFlag <= 4) score += 2.5;
+
+        // Differenziazione per athleteId: Vexx vicino a bandiera/risse per Reactive Plating + Seismic Stomp
+        if (unit.templateId === 'enforcer_vexx_gore') {
+          if (distToOwnFlag <= 3.5) score += 5;
+          if (chokeScore >= 2.2) score += 3;
+        } else if (unit.templateId === 'enforcer_krag_piston') {
+          if (distPlasma <= 2) score += 3.5;
+          score += forwardProgress * 0.6;
+        }
         return score - crowdingPenalty;
       }
 
       case 'STRIKER': {
-        // Runner sulle corsie con ROLLER_BOOST o JUMP_PAD, evitando di sovrapporre 2 runner sulla stessa corsia
         const minRunnerLaneDist = Math.min(distBoost, distJump);
         let score = forwardProgress * 2.2;
         if (Number.isFinite(minRunnerLaneDist)) {
           score += Math.max(0, 8 - minRunnerLaneDist * 3.2) * 2.4;
         }
-        // Bonus extra se allineato in riga con un Roller-Boost o adiacente a Jump Pad
-        if (ownSideBoosters.some((b) => Math.abs(b.coord.z - tile.coord.z) <= 1)) {
-          score += 5;
-        }
-        if (ownSideJumps.some((j) => chebyshevDistance(j.coord, tile.coord) <= 2)) {
-          score += 5;
-        }
-        if (distWarp <= 2) score += 3.5;
-        score += tile.elevation * 1.2;
 
-        // Se un altro Striker è già stato piazzato, spinge il secondo sulla corsia opposta
+        if (unit.templateId === 'striker_kaelen_volt') {
+          // Kaelen runner puro: massima priorità alla corsia ROLLER_BOOST
+          if (Number.isFinite(distBoost)) {
+            score += Math.max(0, 7 - distBoost * 2.8) * 3.2;
+          }
+          if (ownSideBoosters.some((b) => Math.abs(b.coord.z - tile.coord.z) <= 1)) {
+            score += 9;
+          }
+          score += tile.elevation * 0.8;
+        } else if (unit.templateId === 'striker_lyra_glitch') {
+          // Lyra su rampe h=1..2 per sfruttare Feather-Step (salita senza costo extra)
+          if (tile.elevation === 1) score += 11.5;
+          else if (tile.elevation === 2) score += 13.5;
+          else score -= 6;
+          score += Math.min(3, adjacentClimbableHighCount) * 3.0;
+          if (distWarp <= 2) score += 5;
+          if (distJump <= 2) score += 4;
+        } else {
+          if (ownSideBoosters.some((b) => Math.abs(b.coord.z - tile.coord.z) <= 1)) {
+            score += 5;
+          }
+          if (ownSideJumps.some((j) => chebyshevDistance(j.coord, tile.coord) <= 2)) {
+            score += 5;
+          }
+          if (distWarp <= 2) score += 3.5;
+          score += tile.elevation * 1.2;
+        }
+
+        // Separa due Striker su corsie opposte
         for (const otherRunner of placedRunners) {
           const zSeparation = Math.abs(tile.coord.z - otherRunner.z);
           score += Math.min(5, zSeparation) * 1.8;
@@ -278,11 +314,30 @@ export function computeAIDeployment(
       }
 
       case 'BLITZER': {
-        // Intercettore avanzato su rialzi vicini al centro / Jump Pad / Warp
-        let score = forwardProgress * 2.4 + tile.elevation * 3.8 + losRatio * 4;
-        if (distJump <= 2) score += 5;
-        if (distWarp <= 2) score += 4;
-        if (distHigh <= 1) score += 3;
+        if (unit.templateId === 'blitzer_astrid_nova') {
+          // Astrid leggermente arretrata dietro i compagni per attivare Tailwind Aura (+1 MOV entro 2 caselle)
+          let score = tile.elevation * 2.8 + losRatio * 7;
+          if (tile.coord.x >= 11 && tile.coord.x <= 13) score += 6.5;
+          else if (tile.coord.x === 10) score -= 2.5;
+          const buffedAllies = placedAll.filter(
+            (p) =>
+              chebyshevDistance(tile.coord, p.coord) <= 2 &&
+              p.coord.x <= tile.coord.x,
+          ).length;
+          const anyNearbyAllies = placedAll.filter(
+            (p) => chebyshevDistance(tile.coord, p.coord) <= 2,
+          ).length;
+          score += Math.min(3, buffedAllies) * 5.2 + Math.min(2, anyNearbyAllies) * 2.0;
+          if (distWarp <= 2) score += 2;
+          return score - crowdingPenalty * 0.15;
+        }
+
+        // Freya avanzata: intercetto aereo e High Ground aggressivo vicino a Jump Pad / centro
+        let score = forwardProgress * 3.4 + tile.elevation * 4.2 + losRatio * 3.5;
+        if (tile.coord.x <= 11) score += 5;
+        if (distJump <= 2) score += 6;
+        if (distWarp <= 2) score += 4.5;
+        if (distHigh <= 1) score += 3.5;
         score += Math.max(0, 3.5 - Math.abs(tile.coord.z - 4.5));
         return score - crowdingPenalty * 0.6;
       }
@@ -293,7 +348,6 @@ export function computeAIDeployment(
         if (Number.isFinite(distHigh)) score += Math.max(0, 4 - distHigh) * 2.6;
         if (Number.isFinite(distArcane)) score += Math.max(0, 4 - distArcane) * 2.5;
         if (tile.coord.x >= 11 && tile.coord.x <= 13) score += 3.5;
-        // Vicino a un eventuale allele/QB per sinergia Data-Link
         const allySupportCount = placedAll.filter(
           (p) => chebyshevDistance(tile.coord, p.coord) <= 3,
         ).length;
@@ -302,19 +356,35 @@ export function computeAIDeployment(
       }
 
       case 'QUARTERBACK': {
-        // Thrower vicino a rialzi con ottima LoS, a metà strada tra retrovia e corsie runner
-        let score = tile.elevation * 3.5 + losRatio * 15;
-        if (Number.isFinite(distHigh)) score += Math.max(0, 4 - distHigh) * 2.2;
-        if (tile.coord.x >= 11 && tile.coord.x <= 13) score += 4;
-        if (distToOwnFlag >= 2 && distToOwnFlag <= 4) score += 3;
-        // Premia linea di vista e vicinanza ai Runner/Support già schierati (per passaggi/swap)
+        if (unit.templateId === 'qb_mox_sprocket') {
+          // Mox più vicino al fronte / bandiera propria per Phase Swap e intercetto Mag-Catcher
+          let score = forwardProgress * 2.8 + losRatio * 8 + tile.elevation * 2.0;
+          if (tile.coord.x >= 10 && tile.coord.x <= 12) score += 5.5;
+          if (distToOwnFlag <= 3.5) score += 7;
+          else if (distToOwnFlag <= 5) score += 3;
+          if (distJump <= 2) score += 3.5;
+          if (distWarp <= 2) score += 3.5;
+          for (const p of placedAll) {
+            const d = chebyshevDistance(tile.coord, p.coord);
+            if ((p.role === 'STRIKER' || p.role === 'ENFORCER' || p.role === 'WARDEN') && d >= 1 && d <= 4) {
+              score += 3.5;
+            }
+          }
+          return score - crowdingPenalty * 0.35;
+        }
+
+        // Zik "Spark" Ratchet: su rialzo sicuro con massima Linea di Vista per Mag-Cannon Pass
+        let score = tile.elevation * 5.0 + losRatio * 18;
+        if (Number.isFinite(distHigh)) score += Math.max(0, 4 - distHigh) * 2.8;
+        if (tile.coord.x >= 12 && tile.coord.x <= 14) score += 4.5;
+        if (distToOwnFlag >= 2 && distToOwnFlag <= 4) score += 3.5;
         for (const p of placedAll) {
           const d = chebyshevDistance(tile.coord, p.coord);
           if ((p.role === 'STRIKER' || p.role === 'SUPPORT') && d >= 2 && d <= 5) {
-            score += 3;
+            score += 3.5;
           }
         }
-        return score - crowdingPenalty * 0.5;
+        return score - crowdingPenalty * 0.6;
       }
     }
   };

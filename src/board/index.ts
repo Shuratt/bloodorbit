@@ -12,8 +12,11 @@ export {
 } from './constants';
 
 export {
+  ARENA_PRESETS,
+  ARENA_PRESET_ORDER,
   cloneBoard,
   createArenaBoard,
+  getArenaPresetForRound,
   getDeployableTiles,
   getFlagBaseTile,
   getGoalTiles,
@@ -21,6 +24,7 @@ export {
   getTileSurfaceY,
   isValidCoord,
 } from './mapGenerator';
+export type { ArenaPresetMeta } from './mapGenerator';
 
 export { gridToWorld, worldToGrid } from './worldCoords';
 

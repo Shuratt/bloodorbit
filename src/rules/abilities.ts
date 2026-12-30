@@ -43,6 +43,7 @@ import {
   getDecoyAt,
   getEffectiveArm,
   getEffectiveFor,
+  getEffectivePlasmaDamage,
   getUnitAt,
   hasClearStraightPath,
   hasPassive,
@@ -85,6 +86,8 @@ export interface MoveExecutionOptions {
   ignoreHasMoved?: boolean;
   /** Esche olografiche attive sull'arena. */
   decoys?: ReadonlyArray<MirageDecoy>;
+  /** Se true, applica i modificatori Arena Overdrive (+1 Plasma, +1 MOV portatore). */
+  isOverdrive?: boolean;
 }
 
 export interface MoveExecutionResult {
@@ -185,6 +188,8 @@ export interface AbilityExecutionOptions {
   decoys?: MirageDecoy[];
   scores?: Record<TeamId, number>;
   rng?: RngFn;
+  /** Se true, applica i modificatori Arena Overdrive (+1 Plasma, -1 ARM min 0). */
+  isOverdrive?: boolean;
 }
 
 export interface AbilityExecutionResult {
@@ -279,10 +284,14 @@ export function executeUnitMove(
   }
 
   let stoodUpFirst = false;
-  let availableMov = options.movBudgetOverride ?? computeUnitTurnMovBudget(units, unit);
+  let availableMov =
+    options.movBudgetOverride ??
+    computeUnitTurnMovBudget(units, unit, 0, options.isOverdrive);
 
   if (unit.isKnockedDown) {
-    const turnMov = options.movBudgetOverride ?? computeUnitTurnMovBudget(units, unit);
+    const turnMov =
+      options.movBudgetOverride ??
+      computeUnitTurnMovBudget(units, unit, 0, options.isOverdrive);
     const standRes = standUpUnit(unit);
     stoodUpFirst = standRes.stoodUp;
     availableMov = Math.max(0, turnMov - standRes.movCost);
@@ -314,6 +323,7 @@ export function executeUnitMove(
     rollerBoostUsed: options.rollerBoostUsed,
     preferSafePath: options.preferSafePath,
     ignoreClimbPenalty: hasPassive(unit, 'feather_step'),
+    plasmaDamageOverride: getEffectivePlasmaDamage(options.isOverdrive),
   });
 
   if (!pathResult || pathResult.path.length === 0) {
@@ -696,11 +706,12 @@ export function previewAbility(
     landingCoord?: GridCoord | null;
     tectonicMode?: TectonicMode;
     decoys?: ReadonlyArray<MirageDecoy>;
+    isOverdrive?: boolean;
   } = {},
 ): AbilityPreview {
   const ability = getUnitActiveAbility(caster);
   const decoys = options.decoys ?? [];
-  const plasmaDmgConst = SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3;
+  const plasmaDmgConst = getEffectivePlasmaDamage(options.isOverdrive);
 
   const baseInvalid = (reason: string, hasLoS = false): AbilityPreview => ({
     valid: false,
@@ -794,7 +805,9 @@ export function previewAbility(
 
       const directDamage = Math.max(
         2,
-        3 + Math.floor(getEffectiveFor(caster, flags) / 2) - Math.floor(getEffectiveArm(targetUnit) / 2),
+        3 +
+          Math.floor(getEffectiveFor(caster, flags) / 2) -
+          Math.floor(getEffectiveArm(targetUnit, options.isOverdrive) / 2),
       );
       const reactiveReflect = hasPassive(targetUnit, 'reactive_plating') ? 1 : 0;
       const simulatedUnit: UnitInstance = {
@@ -808,6 +821,7 @@ export function previewAbility(
               attackerEffectiveFor: getEffectiveFor(caster, flags) + 2,
               decoys,
               flags,
+              isOverdrive: options.isOverdrive,
             })
           : null;
       const p = summarizePush(pushPrev);
@@ -877,7 +891,9 @@ export function previewAbility(
       const targets: AbilityTargetPreview[] = enemies.map((enemy) => {
         const directDamage = Math.max(
           1,
-          2 + Math.floor(casterEffFor / 3) - Math.floor(getEffectiveArm(enemy) / 2),
+          2 +
+            Math.floor(casterEffFor / 3) -
+            Math.floor(getEffectiveArm(enemy, options.isOverdrive) / 2),
         );
         const simulatedUnit: UnitInstance = {
           ...enemy,
@@ -890,6 +906,7 @@ export function previewAbility(
                 attackerEffectiveFor: casterEffFor,
                 decoys,
                 flags,
+                isOverdrive: options.isOverdrive,
               })
             : null;
         const p = summarizePush(pushPrev);
@@ -1252,7 +1269,7 @@ export function previewAbility(
           : 0;
       const directDamage = Math.max(
         1,
-        3 + aerialBonus - Math.floor(getEffectiveArm(targetUnit) / 2),
+        3 + aerialBonus - Math.floor(getEffectiveArm(targetUnit, options.isOverdrive) / 2),
       );
       const reactiveReflect = hasPassive(targetUnit, 'reactive_plating') ? 1 : 0;
       const casterPlasma = landingTile.specialZone === 'PLASMA_HAZARD' ? plasmaDmgConst : 0;
@@ -1328,7 +1345,7 @@ export function previewAbility(
       const highGroundBonus = caster.elevation > targetUnit.elevation ? 1 : 0;
       const directDamage = Math.max(
         2,
-        3 + highGroundBonus - Math.floor(getEffectiveArm(targetUnit) / 2),
+        3 + highGroundBonus - Math.floor(getEffectiveArm(targetUnit, options.isOverdrive) / 2),
       );
       const simulatedUnit: UnitInstance = {
         ...targetUnit,
@@ -1341,6 +1358,7 @@ export function previewAbility(
               attackerEffectiveFor: getEffectiveFor(caster, flags),
               decoys,
               flags,
+              isOverdrive: options.isOverdrive,
             })
           : null;
       const p = summarizePush(pushPrev);
@@ -1530,6 +1548,7 @@ export function executeAbility(
   const ability = getUnitActiveAbility(caster);
   const logs: string[] = [];
   const decoys = options.decoys ?? [];
+  const plasmaDmgConst = getEffectivePlasmaDamage(options.isOverdrive);
 
   const fail = (reason: string): AbilityExecutionResult => ({
     executed: false,
@@ -1578,7 +1597,9 @@ export function executeAbility(
 
       const slamDmg = Math.max(
         2,
-        3 + Math.floor(getEffectiveFor(caster, flags) / 2) - Math.floor(getEffectiveArm(targetUnit) / 2),
+        3 +
+          Math.floor(getEffectiveFor(caster, flags) / 2) -
+          Math.floor(getEffectiveArm(targetUnit, options.isOverdrive) / 2),
       );
       const dmgRes = applyDamageToUnit(targetUnit, slamDmg, flags, 'Hydraulic Slam');
       logs.push(...dmgRes.logMessages);
@@ -1601,6 +1622,7 @@ export function executeAbility(
           stepsCount: 2,
           attackerEffectiveFor: getEffectiveFor(caster, flags) + 2,
           decoys,
+          isOverdrive: options.isOverdrive,
         });
         logs.push(...pushRes.logMessages);
 
@@ -1672,7 +1694,9 @@ export function executeAbility(
         const wasKnockedDown = enemy.isKnockedDown;
         const stompDmg = Math.max(
           1,
-          2 + Math.floor(casterEffectiveFor / 3) - Math.floor(getEffectiveArm(enemy) / 2),
+          2 +
+            Math.floor(casterEffectiveFor / 3) -
+            Math.floor(getEffectiveArm(enemy, options.isOverdrive) / 2),
         );
 
         const dmgRes = applyDamageToUnit(enemy, stompDmg, flags, 'Seismic Stomp');
@@ -1684,6 +1708,7 @@ export function executeAbility(
             stepsCount: 1,
             attackerEffectiveFor: casterEffectiveFor,
             decoys,
+            isOverdrive: options.isOverdrive,
           });
           logs.push(...pushRes.logMessages);
 
@@ -1761,7 +1786,7 @@ export function executeAbility(
       if (destTile.specialZone === 'PLASMA_HAZARD') {
         const plasmaRes = applyDamageToUnit(
           caster,
-          SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3,
+          plasmaDmgConst,
           flags,
           'Plasma Hazard',
         );
@@ -1980,7 +2005,7 @@ export function executeAbility(
       if (isUnitOnField(targetUnit) && destTile.specialZone === 'PLASMA_HAZARD') {
         const plasmaRes = applyDamageToUnit(
           targetUnit,
-          SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3,
+          plasmaDmgConst,
           flags,
           'Plasma Hazard',
         );
@@ -2069,7 +2094,7 @@ export function executeAbility(
           : 0;
       const dmg = Math.max(
         1,
-        3 + aerialBonus - Math.floor(getEffectiveArm(targetUnit) / 2),
+        3 + aerialBonus - Math.floor(getEffectiveArm(targetUnit, options.isOverdrive) / 2),
       );
 
       logs.push(
@@ -2105,7 +2130,7 @@ export function executeAbility(
       if (isUnitOnField(caster) && landingTile.specialZone === 'PLASMA_HAZARD') {
         const plasmaRes = applyDamageToUnit(
           caster,
-          SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3,
+          plasmaDmgConst,
           flags,
           'Plasma Hazard',
         );
@@ -2178,7 +2203,7 @@ export function executeAbility(
       const highGroundBonus = caster.elevation > targetUnit.elevation ? 1 : 0;
       const dmg = Math.max(
         2,
-        3 + highGroundBonus - Math.floor(getEffectiveArm(targetUnit) / 2),
+        3 + highGroundBonus - Math.floor(getEffectiveArm(targetUnit, options.isOverdrive) / 2),
       );
 
       logs.push(`${caster.name} scaglia Photon Lance contro ${targetUnit.name}!`);
@@ -2195,6 +2220,7 @@ export function executeAbility(
           stepsCount: 1,
           attackerEffectiveFor: getEffectiveFor(caster, flags),
           decoys,
+          isOverdrive: options.isOverdrive,
         });
         logs.push(...pushRes.logMessages);
 
@@ -2322,7 +2348,7 @@ export function executeAbility(
         if (landedTile?.specialZone === 'PLASMA_HAZARD' && isUnitOnField(moved)) {
           const plasmaRes = applyDamageToUnit(
             moved,
-            SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3,
+            plasmaDmgConst,
             flags,
             'Plasma Hazard',
           );

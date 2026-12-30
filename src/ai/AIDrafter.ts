@@ -1,6 +1,7 @@
 import {
   DRAFT_BUDGET_CREDITS,
   MAX_ROSTER_SIZE,
+  MIN_ATHLETE_COST,
   MIN_ROSTER_SIZE,
   ROSTER_POOL,
   type RosterAthleteTemplate,
@@ -42,6 +43,74 @@ function scoreAthleteBaseValue(
   }
 
   return score;
+}
+
+function scoreKitSynergies(
+  candidate: RosterAthleteTemplate,
+  chosen: ReadonlyArray<RosterAthleteTemplate>,
+): number {
+  const activeId = candidate.abilities[0]?.id ?? '';
+  const passiveId = candidate.passive.id;
+  const activeIds = new Set(chosen.map((u) => u.abilities[0]?.id ?? ''));
+  const passiveIds = new Set(chosen.map((u) => u.passive.id));
+
+  let bonus = 0;
+
+  // Sinergie kit unico: mirage_decoy
+  if (activeId === 'mirage_decoy') {
+    bonus += 6;
+    if (passiveIds.has('tailwind_aura')) bonus += 7;
+    if (activeIds.has('phase_swap')) bonus += 4;
+  } else if (activeIds.has('mirage_decoy') && passiveId === 'tailwind_aura') {
+    bonus += 7;
+  }
+
+  // Sinergie kit unico: tailwind_aura
+  if (passiveId === 'tailwind_aura') {
+    const slowFrontliners = chosen.filter((u) => u.baseStats.mov <= 5).length;
+    const runners = chosen.filter((u) => u.role === 'STRIKER' || u.role === 'QUARTERBACK').length;
+    bonus += Math.min(2, slowFrontliners) * 5 + Math.min(2, runners) * 3;
+    if (passiveIds.has('reactive_plating')) bonus += 6;
+  } else if (passiveIds.has('tailwind_aura') && candidate.baseStats.mov <= 5) {
+    bonus += 5;
+  }
+
+  // Sinergie kit unico: mag_catcher
+  if (passiveId === 'mag_catcher') {
+    if (activeIds.has('sky_dive_tackle')) bonus += 6;
+    if (activeIds.has('hydraulic_slam') || activeIds.has('seismic_stomp')) bonus += 5;
+    if (passiveIds.has('data_link')) bonus += 5;
+  } else if (passiveIds.has('mag_catcher')) {
+    if (
+      activeId === 'sky_dive_tackle' ||
+      activeId === 'hydraulic_slam' ||
+      activeId === 'seismic_stomp'
+    ) {
+      bonus += 5;
+    }
+    if (passiveId === 'data_link') bonus += 5;
+  }
+
+  // Sinergie kit unico: reactive_plating
+  if (passiveId === 'reactive_plating') {
+    if (passiveIds.has('lockdown_zone')) bonus += 7;
+    if (activeIds.has('tectonic_holo_block')) bonus += 4;
+    if (passiveIds.has('tailwind_aura')) bonus += 6;
+  } else if (passiveIds.has('reactive_plating') && passiveId === 'lockdown_zone') {
+    bonus += 7;
+  }
+
+  // Sinergie kit unico: data_link
+  if (passiveId === 'data_link') {
+    if (activeIds.has('mag_cannon_pass')) bonus += 8;
+    if (activeIds.has('phase_swap')) bonus += 4;
+    if (passiveIds.has('slipstream')) bonus += 4;
+  } else if (passiveIds.has('data_link')) {
+    if (activeId === 'mag_cannon_pass') bonus += 8;
+    if (passiveId === 'slipstream') bonus += 4;
+  }
+
+  return bonus;
 }
 
 function getMinimumReserveForRequirements(
@@ -126,10 +195,11 @@ export function selectStrategicAIRoster(
           );
 
     const scored = pool.map((athlete) => {
-      let score = scoreAthleteBaseValue(athlete, archetype);
+      let score =
+        scoreAthleteBaseValue(athlete, archetype) + scoreKitSynergies(athlete, chosen);
       // Lascia margine sufficiente per arrivare idealmente a 5 unità quando possibile
       const leftAfterPick = remaining - athlete.cost - reserveForRest;
-      if (leftAfterPick >= 130) {
+      if (leftAfterPick >= MIN_ATHLETE_COST) {
         score += 9;
       }
       // Piccola perturbazione controllata per variare i roster
@@ -148,7 +218,7 @@ export function selectStrategicAIRoster(
   // 2. Espansione a 5–6 unità ottimizzando sinergie di classe e numero attivazioni IGOUGO
   while (chosen.length < MAX_ROSTER_SIZE) {
     const slotsNeededForMin = Math.max(0, MIN_ROSTER_SIZE - (chosen.length + 1));
-    const minReserve = slotsNeededForMin * 130;
+    const minReserve = slotsNeededForMin * MIN_ATHLETE_COST;
     const candidates = ROSTER_POOL.filter(
       (athlete) => !chosenIds.has(athlete.id) && athlete.cost <= remaining - minReserve,
     );
@@ -161,7 +231,8 @@ export function selectStrategicAIRoster(
     const hasEnforcer = chosenClasses.has('CYBER_ORC_ENFORCER');
 
     const scored = candidates.map((athlete) => {
-      let score = scoreAthleteBaseValue(athlete, archetype);
+      let score =
+        scoreAthleteBaseValue(athlete, archetype) + scoreKitSynergies(athlete, chosen);
 
       // Raggiungere 5 attivazioni in IGOUGO è un vantaggio tattico rilevante
       if (chosen.length === 4) score += 16;

@@ -6,6 +6,7 @@ import {
   evaluatePathDodgeProfile,
   getDecoyAt,
   getEffectiveFor,
+  getEffectivePlasmaDamage,
   getUnitAt,
   isUnitOnField,
   previewAbility,
@@ -406,7 +407,13 @@ export class WorldOverlays {
 
       if (selected && selected.team === 'PLAYER' && isUnitOnField(selected)) {
         if (mode === 'BLOCK' && hoveredUnit && hoveredUnit.team === 'AI') {
-          const prev = previewBlock(state.units, selected, hoveredUnit, state.flags);
+          const prev = previewBlock(
+            state.units,
+            selected,
+            hoveredUnit,
+            state.flags,
+            state.isOverdriveActive,
+          );
           if (prev.valid) {
             const simDef: UnitInstance = {
               ...hoveredUnit,
@@ -419,6 +426,7 @@ export class WorldOverlays {
                     attackerEffectiveFor: getEffectiveFor(selected, state.flags),
                     decoys: state.decoys,
                     flags: state.flags,
+                    isOverdrive: state.isOverdriveActive,
                   })
                 : null;
             const totalDmg =
@@ -465,6 +473,7 @@ export class WorldOverlays {
             targetUnit: hoveredUnit,
             tectonicMode: this.manager.getTectonicMode(),
             decoys: state.decoys,
+            isOverdrive: state.isOverdriveActive,
           });
           if (abPrev.valid) {
             if (abPrev.abilityId === 'mag_cannon_pass' && abPrev.passEvaluation) {
@@ -484,7 +493,9 @@ export class WorldOverlays {
                 `<span class="wbadge wbadge--violet">${getActionIconSvg('WARP', 11)} Swap${abPrev.armBonus ? ' · +1 ARM' : ''}</span>`,
               );
               if (abPrev.casterPlasmaDamage > 0 || abPrev.plasmaDamage > 0) {
-                badges.push(`<span class="wbadge wbadge--danger">${getActionIconSvg('PLASMA', 11)} Plasma -3</span>`);
+                badges.push(
+                  `<span class="wbadge wbadge--danger">${getActionIconSvg('PLASMA', 11)} Plasma -${getEffectivePlasmaDamage(state.isOverdriveActive)}</span>`,
+                );
               }
             } else if (abPrev.abilityId === 'blink_skate') {
               badges.push(`<span class="wbadge wbadge--cyan">${getActionIconSvg('JUMP', 11)} Blink -> h${abPrev.landingElevation}</span>`);

@@ -22,6 +22,8 @@ export type SpecialZoneType =
 
 export type TeamId = 'PLAYER' | 'AI';
 
+export type ArenaPresetId = 'CORE_SPIRE' | 'PLASMA_TRENCH' | 'TWIN_CONDUIT';
+
 export interface TileData {
   coord: GridCoord;
   elevation: ElevationLevel;
@@ -171,6 +173,8 @@ export interface MatchState {
   phase: GamePhase;
   roundNumber: number;
   turnNumber: number;
+  arenaPreset: ArenaPresetId;
+  isOverdriveActive: boolean;
   activeTeam: TeamId;
   scores: Record<TeamId, number>;
   creditsRemaining: Record<TeamId, number>;

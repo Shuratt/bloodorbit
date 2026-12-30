@@ -1,11 +1,13 @@
 import { type AITurnDriver, computeAIDeployment, selectBalancedAIRoster } from '../ai';
 import {
+  ARENA_PRESETS,
   BOARD_HEIGHT,
   BOARD_WIDTH,
   type PathStep,
   type ReachableTileInfo,
   createArenaBoard,
   findPath,
+  getArenaPresetForRound,
   getDeployableTiles,
   getFlagBaseTile,
   getReachableTiles,
@@ -23,6 +25,7 @@ import {
 import {
   type AbilityExecutionOptions,
   type BlockPreview,
+  OVERDRIVE_TURN_THRESHOLD,
   type PassEvaluation,
   type TemporaryBarrier,
   buildOccupiedCoordsSet,
@@ -32,6 +35,7 @@ import {
   executeFlagPass,
   executeUnitMove,
   getAbilityValidTargets,
+  getEffectivePlasmaDamage,
   getEnemyTeam,
   getUnitAt,
   getUnitById,
@@ -212,11 +216,14 @@ export class MatchManager implements AITurnDriver {
   private waitBeforeAutoEnd: (() => Promise<void>) | null = null;
 
   constructor() {
-    const board = createArenaBoard();
+    const arenaPreset = getArenaPresetForRound(1);
+    const board = createArenaBoard(arenaPreset);
     this.state = {
       phase: 'MAIN_MENU',
       roundNumber: 1,
       turnNumber: 1,
+      arenaPreset,
+      isOverdriveActive: false,
       activeTeam: 'PLAYER',
       scores: { PLAYER: 0, AI: 0 },
       creditsRemaining: {
@@ -247,7 +254,8 @@ export class MatchManager implements AITurnDriver {
 
   public returnToMainMenu(): void {
     this.clearAutoEndTimer();
-    const board = createArenaBoard();
+    const arenaPreset = getArenaPresetForRound(1);
+    const board = createArenaBoard(arenaPreset);
     this.draftedTemplateIds = { PLAYER: [], AI: [] };
     this.deployedUnitIds.clear();
     this.unitTurnRuntime.clear();
@@ -260,6 +268,8 @@ export class MatchManager implements AITurnDriver {
       phase: 'MAIN_MENU',
       roundNumber: 1,
       turnNumber: 1,
+      arenaPreset,
+      isOverdriveActive: false,
       activeTeam: 'PLAYER',
       scores: { PLAYER: 0, AI: 0 },
       creditsRemaining: {
@@ -605,10 +615,13 @@ export class MatchManager implements AITurnDriver {
     this.state.phase = 'PLAYER_TURN';
     this.state.activeTeam = 'PLAYER';
     this.state.turnNumber = 1;
+    this.state.isOverdriveActive = false;
     this.commandMode = 'DEFAULT';
     this.state.selectedUnitId = this.getFirstAvailablePlayerUnitId();
 
-    this.pushLog(`Round ${this.state.roundNumber} iniziato! Turno PLAYER (#1).`);
+    this.pushLog(
+      `Round ${this.state.roundNumber} iniziato su ${ARENA_PRESETS[this.state.arenaPreset].name}! Turno PLAYER (#1).`,
+    );
     this.emitState();
     return true;
   }
@@ -679,7 +692,12 @@ export class MatchManager implements AITurnDriver {
 
     const base =
       runtime.remainingMovOverride ??
-      computeUnitTurnMovBudget(this.state.units, unit, runtime.latchedTailwindBonus);
+      computeUnitTurnMovBudget(
+        this.state.units,
+        unit,
+        runtime.latchedTailwindBonus,
+        this.state.isOverdriveActive,
+      );
     const effective =
       unit.isKnockedDown && !runtime.stoodUpThisTurn ? Math.max(0, base - 2) : base;
     return includeSprint && this.canUnitAct(unitId) && !unit.isKnockedDown
@@ -728,6 +746,7 @@ export class MatchManager implements AITurnDriver {
       occupiedCoords: occupied,
       rollerBoostUsed: runtime.rollerBoostUsed,
       ignoreClimbPenalty: hasPassive(unit, 'feather_step'),
+      plasmaDamageOverride: getEffectivePlasmaDamage(this.state.isOverdriveActive),
     });
   }
 
@@ -736,7 +755,13 @@ export class MatchManager implements AITurnDriver {
     if (!attacker || !this.canUnitAct(attackerId)) return [];
     return this.state.units.filter((u) => {
       if (u.team === attacker.team || !isUnitOnField(u)) return false;
-      return previewBlock(this.state.units, attacker, u, this.state.flags).valid;
+      return previewBlock(
+        this.state.units,
+        attacker,
+        u,
+        this.state.flags,
+        this.state.isOverdriveActive,
+      ).valid;
     });
   }
 
@@ -744,7 +769,13 @@ export class MatchManager implements AITurnDriver {
     const attacker = getUnitById(this.state.units, attackerId);
     const defender = getUnitById(this.state.units, defenderId);
     if (!attacker || !defender) return null;
-    return previewBlock(this.state.units, attacker, defender, this.state.flags);
+    return previewBlock(
+      this.state.units,
+      attacker,
+      defender,
+      this.state.flags,
+      this.state.isOverdriveActive,
+    );
   }
 
   public getValidPassTargets(passerId: string): Array<{ unit: UnitInstance; eval: PassEvaluation }> {
@@ -787,6 +818,7 @@ export class MatchManager implements AITurnDriver {
       this.state.units,
       unit,
       runtime.latchedTailwindBonus,
+      this.state.isOverdriveActive,
     );
     const res = standUpUnit(unit);
     if (!res.stoodUp) return false;
@@ -825,6 +857,7 @@ export class MatchManager implements AITurnDriver {
         this.state.units,
         unit,
         runtime.latchedTailwindBonus,
+        this.state.isOverdriveActive,
       );
     }
 
@@ -841,6 +874,7 @@ export class MatchManager implements AITurnDriver {
         ignoreHasMoved: runtime.sprintPending,
         preferSafePath: this.state.activeTeam === 'AI',
         decoys: this.state.decoys,
+        isOverdrive: this.state.isOverdriveActive,
       },
     );
 
@@ -924,6 +958,7 @@ export class MatchManager implements AITurnDriver {
       occupiedCoords: occupied,
       rollerBoostUsed: runtime.rollerBoostUsed,
       ignoreClimbPenalty: hasPassive(unit, 'feather_step'),
+      plasmaDamageOverride: getEffectivePlasmaDamage(this.state.isOverdriveActive),
     });
     if (!checkPath || checkPath.path.length === 0) {
       return false;
@@ -948,6 +983,7 @@ export class MatchManager implements AITurnDriver {
         ignoreHasMoved: wasMovedBefore,
         preferSafePath: this.state.activeTeam === 'AI',
         decoys: this.state.decoys,
+        isOverdrive: this.state.isOverdriveActive,
       },
     );
 
@@ -1023,7 +1059,12 @@ export class MatchManager implements AITurnDriver {
     if (!unit.hasMoved) {
       const currentBudget =
         runtime.remainingMovOverride ??
-        computeUnitTurnMovBudget(this.state.units, unit, runtime.latchedTailwindBonus);
+        computeUnitTurnMovBudget(
+          this.state.units,
+          unit,
+          runtime.latchedTailwindBonus,
+          this.state.isOverdriveActive,
+        );
       runtime.remainingMovOverride = currentBudget + 2;
     } else {
       runtime.sprintPending = true;
@@ -1052,7 +1093,11 @@ export class MatchManager implements AITurnDriver {
       this.state.flags,
       attacker,
       defender,
-      { scores: this.state.scores, decoys: this.state.decoys },
+      {
+        scores: this.state.scores,
+        decoys: this.state.decoys,
+        isOverdrive: this.state.isOverdriveActive,
+      },
     );
 
     if (!res.executed) {
@@ -1141,6 +1186,7 @@ export class MatchManager implements AITurnDriver {
         temporaryBarriers: this.temporaryBarriers,
         decoys: this.state.decoys,
         scores: this.state.scores,
+        isOverdrive: this.state.isOverdriveActive,
       },
     );
 
@@ -1392,6 +1438,15 @@ export class MatchManager implements AITurnDriver {
     if (nextTeam === 'PLAYER') {
       this.state.turnNumber += 1;
       this.state.phase = 'PLAYER_TURN';
+      if (
+        !this.state.isOverdriveActive &&
+        this.state.turnNumber >= OVERDRIVE_TURN_THRESHOLD
+      ) {
+        this.state.isOverdriveActive = true;
+        this.pushLog(
+          'ARENA OVERDRIVE ATTIVO! +1 danno Plasma Hazard, +1 MOV ai portatori di bandiera e -1 ARM effettiva (min 0)!',
+        );
+      }
     } else {
       this.state.phase = 'AI_TURN';
     }
@@ -1434,7 +1489,10 @@ export class MatchManager implements AITurnDriver {
     this.state.roundNumber += 1;
     this.state.turnNumber = 1;
     this.state.activeTeam = 'PLAYER';
-    this.state.board = createArenaBoard();
+    const nextPreset = getArenaPresetForRound(this.state.roundNumber);
+    this.state.arenaPreset = nextPreset;
+    this.state.isOverdriveActive = false;
+    this.state.board = createArenaBoard(nextPreset);
     this.temporaryBarriers = [];
     this.tectonicMode = 'RAISE';
     this.state.decoys = [];
@@ -1460,7 +1518,7 @@ export class MatchManager implements AITurnDriver {
 
     this.setupDeploymentPhase();
     this.pushLog(
-      `Round ${this.state.roundNumber}: HP, cooldown, KO e bandiere ripristinati. Posiziona la squadra!`,
+      `Round ${this.state.roundNumber} · Arena ${ARENA_PRESETS[nextPreset].name}: HP, cooldown, KO e bandiere ripristinati. Posiziona la squadra!`,
     );
     this.emitAnim({ type: 'BOARD_CHANGED' });
     this.emitState();
@@ -1469,7 +1527,8 @@ export class MatchManager implements AITurnDriver {
 
   public restartMatch(): void {
     this.clearAutoEndTimer();
-    const board = createArenaBoard();
+    const arenaPreset = getArenaPresetForRound(1);
+    const board = createArenaBoard(arenaPreset);
     this.draftedTemplateIds = { PLAYER: [], AI: [] };
     this.deployedUnitIds.clear();
     this.unitTurnRuntime.clear();
@@ -1482,6 +1541,8 @@ export class MatchManager implements AITurnDriver {
       phase: 'DRAFT',
       roundNumber: 1,
       turnNumber: 1,
+      arenaPreset,
+      isOverdriveActive: false,
       activeTeam: 'PLAYER',
       scores: { PLAYER: 0, AI: 0 },
       creditsRemaining: {
