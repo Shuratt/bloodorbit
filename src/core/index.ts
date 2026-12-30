@@ -7,4 +7,4 @@ export type {
   ClickListener,
   RaycasterManagerOptions,
 } from './RaycasterManager';
-export { VfxManager } from './VfxManager';
+export { VFXManager, VfxManager } from './VfxManager';

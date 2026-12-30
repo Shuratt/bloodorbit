@@ -72,9 +72,17 @@ export type MatchAnimationEvent =
   | {
       type: 'UNIT_MOVED';
       unitId: string;
+      team: TeamId;
       from: GridCoord;
       fromElev: ElevationLevel;
       steps: PathStep[];
+      isSprint?: boolean;
+      succeededDodgeCount?: number;
+      failedDodge?: boolean;
+      failedDodgeCoord?: GridCoord;
+      failedDodgeElev?: ElevationLevel;
+      plasmaDamage?: number;
+      triggeredKO?: boolean;
     }
   | {
       type: 'UNIT_LEAPED';
@@ -88,21 +96,41 @@ export type MatchAnimationEvent =
       type: 'UNIT_STRUCK';
       attackerId: string;
       targetId: string;
+      team?: TeamId;
+      fromCoord?: GridCoord;
+      fromElev?: ElevationLevel;
       targetCoord: GridCoord;
       targetElev: ElevationLevel;
       pushedTo?: GridCoord;
       pushedToElev?: ElevationLevel;
+      damageDealt?: number;
+      reflectedDamage?: number;
+      knockedDown?: boolean;
+      triggeredKO?: boolean;
+      fallDistance?: number;
+      plasmaDamage?: number;
+      heavyChassisBlocked?: boolean;
+      isAbilityFollowup?: boolean;
     }
   | { type: 'BOARD_CHANGED' }
   | {
       type: 'ABILITY_CAST';
       casterId: string;
+      team: TeamId;
       classId: ClassId;
       abilityId: string;
       from: GridCoord;
       fromElev: ElevationLevel;
       to: GridCoord;
       toElev: ElevationLevel;
+      tectonicMode?: TectonicMode;
+      swappedTargetId?: string;
+      swappedTargetIsAlly?: boolean;
+      targetUnitId?: string;
+      landingCoord?: GridCoord;
+      landingElev?: ElevationLevel;
+      pushedTo?: GridCoord;
+      pushedToElev?: ElevationLevel;
     }
   | {
       type: 'FLAG_PICKED_UP';
@@ -110,6 +138,8 @@ export type MatchAnimationEvent =
       coord: GridCoord;
       elev: ElevationLevel;
       team: TeamId;
+      returnedToBase?: boolean;
+      isIntercept?: boolean;
     }
   | {
       type: 'FLAG_PASSED';
@@ -119,6 +149,10 @@ export type MatchAnimationEvent =
       toElev: ElevationLevel;
       caught: boolean;
       team: TeamId;
+      isMagCannon?: boolean;
+      isIntercept?: boolean;
+      scatteredTo?: GridCoord;
+      scatteredToElev?: ElevationLevel;
     }
   | {
       type: 'ROUND_SCORED';
@@ -168,6 +202,7 @@ export class MatchManager implements AITurnDriver {
 
   private readonly stateListeners = new Set<() => void>();
   private readonly animListeners = new Set<(ev: MatchAnimationEvent) => void>();
+  private waitBeforeAutoEnd: (() => Promise<void>) | null = null;
 
   constructor() {
     const board = createArenaBoard();
@@ -209,6 +244,10 @@ export class MatchManager implements AITurnDriver {
     return () => {
       this.animListeners.delete(listener);
     };
+  }
+
+  public setWaitBeforeAutoEnd(hook: (() => Promise<void>) | null): void {
+    this.waitBeforeAutoEnd = hook;
   }
 
   public getCommandMode(): PlayerCommandMode {
@@ -773,23 +812,33 @@ export class MatchManager implements AITurnDriver {
       this.pushLog(msg);
     }
 
-    if (result.completedSteps.length > 0) {
+    if (result.completedSteps.length > 0 || result.failedDodge) {
       this.emitAnim({
         type: 'UNIT_MOVED',
         unitId: unit.id,
+        team: unit.team,
         from: fromCoord,
         fromElev,
         steps: result.completedSteps,
+        isSprint: false,
+        succeededDodgeCount: result.dodgeChecks.filter((d) => d.success).length,
+        failedDodge: Boolean(result.failedDodge),
+        failedDodgeCoord: result.failedDodge ? { ...unit.position } : undefined,
+        failedDodgeElev: result.failedDodge ? unit.elevation : undefined,
+        plasmaDamage: result.plasmaDamageTaken,
+        triggeredKO: result.triggeredKO,
       });
     }
 
-    if (result.pickedUpFlag) {
+    if (result.pickedUpFlag || result.returnedOwnFlag) {
       this.emitAnim({
         type: 'FLAG_PICKED_UP',
         unitId: unit.id,
         coord: { ...unit.position },
         elev: unit.elevation,
         team: unit.team,
+        returnedToBase: result.returnedOwnFlag,
+        isIntercept: result.returnedOwnFlag,
       });
     }
 
@@ -869,23 +918,33 @@ export class MatchManager implements AITurnDriver {
       this.pushLog(msg);
     }
 
-    if (result.completedSteps.length > 0) {
+    if (result.completedSteps.length > 0 || result.failedDodge) {
       this.emitAnim({
         type: 'UNIT_MOVED',
         unitId: unit.id,
+        team: unit.team,
         from: fromCoord,
         fromElev,
         steps: result.completedSteps,
+        isSprint: true,
+        succeededDodgeCount: result.dodgeChecks.filter((d) => d.success).length,
+        failedDodge: Boolean(result.failedDodge),
+        failedDodgeCoord: result.failedDodge ? { ...unit.position } : undefined,
+        failedDodgeElev: result.failedDodge ? unit.elevation : undefined,
+        plasmaDamage: result.plasmaDamageTaken,
+        triggeredKO: result.triggeredKO,
       });
     }
 
-    if (result.pickedUpFlag) {
+    if (result.pickedUpFlag || result.returnedOwnFlag) {
       this.emitAnim({
         type: 'FLAG_PICKED_UP',
         unitId: unit.id,
         coord: { ...unit.position },
         elev: unit.elevation,
         team: unit.team,
+        returnedToBase: result.returnedOwnFlag,
+        isIntercept: result.returnedOwnFlag,
       });
     }
 
@@ -960,15 +1019,29 @@ export class MatchManager implements AITurnDriver {
     const moved =
       defender.position.x !== preDefenderCoord.x ||
       defender.position.z !== preDefenderCoord.z;
+    const fallDistance =
+      res.pushResult?.steps.reduce((acc, s) => Math.max(acc, s.fallDistance), 0) ?? 0;
+    const plasmaDamage =
+      res.pushResult?.steps.reduce((acc, s) => acc + s.plasmaDamage, 0) ?? 0;
 
     this.emitAnim({
       type: 'UNIT_STRUCK',
       attackerId: attacker.id,
       targetId: defender.id,
+      team: attacker.team,
+      fromCoord: { ...attacker.position },
+      fromElev: attacker.elevation,
       targetCoord: preDefenderCoord,
       targetElev: preDefenderElev,
       pushedTo: moved ? { ...defender.position } : undefined,
       pushedToElev: moved ? defender.elevation : undefined,
+      damageDealt: res.damageResult?.damageDealt ?? 0,
+      reflectedDamage: res.reactivePlatingReflectDamage > 0 ? res.reactivePlatingReflectDamage : undefined,
+      knockedDown: res.knockedDown,
+      triggeredKO: Boolean(res.damageResult?.triggeredKO || res.pushResult?.triggeredKO),
+      fallDistance,
+      plasmaDamage,
+      heavyChassisBlocked: res.pushResult?.blockedByHeavyChassis ?? false,
     });
 
     if (res.scoredPointByTeam) {
@@ -1002,7 +1075,15 @@ export class MatchManager implements AITurnDriver {
       (options.targetCoord ? getUnitAt(this.state.units, options.targetCoord) : null);
     const preTargetPos = targetUnit ? { ...targetUnit.position } : null;
     const preTargetElev = targetUnit ? targetUnit.elevation : null;
+    const preUnitSnapshots = new Map(
+      this.state.units.map((u) => [
+        u.id,
+        { hp: u.stats.hp, kd: u.isKnockedDown, ko: u.koTimer > 0 },
+      ]),
+    );
+    const preCasterHp = caster.stats.hp;
 
+    const effectiveTectonicMode = options.tectonicMode ?? this.tectonicMode;
     const res = executeAbility(
       this.state.board,
       this.state.units,
@@ -1010,7 +1091,7 @@ export class MatchManager implements AITurnDriver {
       caster,
       {
         ...options,
-        tectonicMode: options.tectonicMode ?? this.tectonicMode,
+        tectonicMode: effectiveTectonicMode,
         magCannonMode: options.magCannonMode ?? this.magCannonMode,
         temporaryBarriers: this.temporaryBarriers,
         decoys: this.state.decoys,
@@ -1035,16 +1116,57 @@ export class MatchManager implements AITurnDriver {
     const castTargetCoord =
       options.targetCoord ?? preTargetPos ?? { ...caster.position };
     const castTargetTile = getTile(this.state.board, castTargetCoord);
+    const primaryStruck = res.struckTargets[0];
     this.emitAnim({
       type: 'ABILITY_CAST',
       casterId: caster.id,
+      team: caster.team,
       classId: caster.classId,
       abilityId: res.abilityId,
       from: preCasterPos,
       fromElev: preCasterElev,
       to: castTargetCoord,
       toElev: castTargetTile?.elevation ?? preTargetElev ?? caster.elevation,
+      tectonicMode: effectiveTectonicMode,
+      swappedTargetId: res.swappedTargetId,
+      swappedTargetIsAlly: targetUnit ? targetUnit.team === caster.team : undefined,
+      targetUnitId: targetUnit?.id ?? primaryStruck?.unitId,
+      landingCoord:
+        caster.position.x !== preCasterPos.x || caster.position.z !== preCasterPos.z
+          ? { ...caster.position }
+          : undefined,
+      landingElev:
+        caster.position.x !== preCasterPos.x || caster.position.z !== preCasterPos.z
+          ? caster.elevation
+          : undefined,
+      pushedTo:
+        primaryStruck &&
+        (primaryStruck.postCoord.x !== primaryStruck.preCoord.x ||
+          primaryStruck.postCoord.z !== primaryStruck.preCoord.z)
+          ? { ...primaryStruck.postCoord }
+          : undefined,
+      pushedToElev: primaryStruck ? primaryStruck.postElev : undefined,
     });
+
+    if (res.abilityId === 'mag_cannon_pass' && targetUnit && preTargetPos && preTargetElev !== null) {
+      const enemyTeam = getEnemyTeam(caster.team);
+      const enemyFlag = this.state.flags[enemyTeam];
+      const scattered = enemyFlag.status === 'DROPPED';
+      const scatTile = scattered ? getTile(this.state.board, enemyFlag.position) : null;
+      this.emitAnim({
+        type: 'FLAG_PASSED',
+        from: preCasterPos,
+        fromElev: preCasterElev,
+        to: preTargetPos,
+        toElev: preTargetElev,
+        caught: targetUnit.hasFlag,
+        team: caster.team,
+        isMagCannon: true,
+        isIntercept: enemyFlag.status === 'AT_BASE',
+        scatteredTo: scattered ? { ...enemyFlag.position } : undefined,
+        scatteredToElev: scatTile?.elevation,
+      });
+    }
 
     if (
       caster.position.x !== preCasterPos.x ||
@@ -1076,18 +1198,39 @@ export class MatchManager implements AITurnDriver {
       }
     }
 
-    for (const struck of res.struckTargets) {
+    const reflectedCasterDmg = Math.max(0, preCasterHp - caster.stats.hp);
+    for (let i = 0; i < res.struckTargets.length; i++) {
+      const struck = res.struckTargets[i]!;
       const moved =
         struck.postCoord.x !== struck.preCoord.x ||
         struck.postCoord.z !== struck.preCoord.z;
+      const targetAfter = getUnitById(this.state.units, struck.unitId);
+      const snap = preUnitSnapshots.get(struck.unitId);
+      const dmgDealt = snap && targetAfter ? Math.max(0, snap.hp - targetAfter.stats.hp) : 0;
+      const becameKd = Boolean(targetAfter && snap && !snap.kd && targetAfter.isKnockedDown);
+      const becameKo = Boolean(targetAfter && snap && !snap.ko && targetAfter.koTimer > 0);
+      const postTile = getTile(this.state.board, struck.postCoord);
+      const fallDistance = Math.max(0, struck.preElev - struck.postElev);
+      const plasmaDamage = postTile?.specialZone === 'PLASMA_HAZARD' ? 3 : 0;
+
       this.emitAnim({
         type: 'UNIT_STRUCK',
         attackerId: caster.id,
         targetId: struck.unitId,
+        team: caster.team,
+        fromCoord: preCasterPos,
+        fromElev: preCasterElev,
         targetCoord: struck.preCoord,
         targetElev: struck.preElev,
         pushedTo: moved ? struck.postCoord : undefined,
         pushedToElev: moved ? struck.postElev : undefined,
+        damageDealt: dmgDealt,
+        reflectedDamage: i === 0 && reflectedCasterDmg > 0 ? reflectedCasterDmg : undefined,
+        knockedDown: becameKd,
+        triggeredKO: becameKo,
+        fallDistance,
+        plasmaDamage,
+        isAbilityFollowup: true,
       });
     }
 
@@ -1141,22 +1284,20 @@ export class MatchManager implements AITurnDriver {
       this.pushLog(msg);
     }
 
+    const scatteredElev = res.scatteredTo
+      ? getTile(this.state.board, res.scatteredTo)?.elevation
+      : undefined;
     this.emitAnim({
       type: 'FLAG_PASSED',
       from: prePasserPos,
       fromElev: prePasserElev,
       to: preReceiverPos,
       toElev: preReceiverElev,
-      caught: receiver.hasFlag,
+      caught: Boolean(res.caughtByUnitId),
       team: passer.team,
-    });
-
-    this.emitAnim({
-      type: 'UNIT_STRUCK',
-      attackerId: passer.id,
-      targetId: receiver.id,
-      targetCoord: { ...receiver.position },
-      targetElev: receiver.elevation,
+      isIntercept: res.returnedToBase,
+      scatteredTo: res.scatteredTo ?? undefined,
+      scatteredToElev: scatteredElev,
     });
 
     if (res.scoredPointByTeam) {
@@ -1397,12 +1538,20 @@ export class MatchManager implements AITurnDriver {
     this.state.selectedUnitId = null;
     this.commandMode = 'DEFAULT';
     this.clearAutoEndTimer();
+    const waitHook = this.waitBeforeAutoEnd;
     this.autoEndTimer = window.setTimeout(() => {
       this.autoEndTimer = null;
-      if (this.state.phase === 'PLAYER_TURN') {
-        this.endActiveTurn();
+      const finish = () => {
+        if (this.state.phase === 'PLAYER_TURN') {
+          this.endActiveTurn();
+        }
+      };
+      if (waitHook) {
+        void waitHook().finally(finish);
+      } else {
+        finish();
       }
-    }, 350);
+    }, 380);
   }
 
   private clearAutoEndTimer(): void {

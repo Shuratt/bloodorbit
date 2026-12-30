@@ -1504,3 +1504,127 @@ body,
   line-height: 1.5;
   color: #9ab3da;
 }
+
+/* ============================================================================
+   FASE 9 — FLOATING COMBAT TEXT (VFX proiettati in spazio 3D)
+============================================================================ */
+.vfx-floating-text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 16;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.vfx-fct {
+  position: absolute;
+  top: 0;
+  left: 0;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  will-change: transform, opacity;
+  text-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.92),
+    0 0 10px rgba(0, 0, 0, 0.75);
+}
+
+.vfx-fct--damage {
+  color: #ff9c66;
+  font-size: 17px;
+  text-shadow:
+    0 0 10px rgba(255, 87, 34, 0.8),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--crit {
+  color: #fff3b0;
+  font-size: 21px;
+  text-shadow:
+    0 0 14px rgba(255, 107, 53, 0.95),
+    0 0 24px rgba(255, 23, 68, 0.7),
+    0 2px 8px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--dodge {
+  color: #7df9ff;
+  font-size: 13px;
+  text-shadow:
+    0 0 10px rgba(0, 240, 255, 0.85),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--knockdown {
+  color: #ff6b98;
+  font-size: 14px;
+  text-shadow:
+    0 0 12px rgba(255, 23, 68, 0.9),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--ko {
+  color: #ff1744;
+  font-size: 22px;
+  text-shadow:
+    0 0 16px rgba(255, 23, 68, 1),
+    0 0 28px rgba(255, 255, 255, 0.65),
+    0 3px 8px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--sprint {
+  color: #00ffa3;
+  font-size: 13px;
+  text-shadow:
+    0 0 10px rgba(0, 255, 163, 0.85),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--buff {
+  color: #a6e3ff;
+  font-size: 13px;
+  text-shadow:
+    0 0 10px rgba(0, 195, 255, 0.8),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--intercept {
+  color: #e4b5ff;
+  font-size: 15px;
+  text-shadow:
+    0 0 12px rgba(184, 77, 255, 0.95),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--flag {
+  color: #ffe875;
+  font-size: 16px;
+  text-shadow:
+    0 0 14px rgba(255, 213, 79, 0.95),
+    0 2px 8px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--plasma {
+  color: #ff7a33;
+  font-size: 14px;
+  text-shadow:
+    0 0 12px rgba(255, 77, 0, 0.95),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--ability {
+  color: #f4a6ff;
+  font-size: 13px;
+  text-shadow:
+    0 0 12px rgba(255, 43, 214, 0.85),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.vfx-fct--heal {
+  color: #66ffd1;
+  font-size: 14px;
+  text-shadow:
+    0 0 10px rgba(0, 255, 163, 0.9),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+}

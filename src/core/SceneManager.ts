@@ -59,6 +59,10 @@ export class SceneManager {
   private transition: CameraTransition | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private shakeIntensity = 0;
+  private shakeDuration = 0;
+  private shakeElapsed = 0;
+  private readonly shakeOffset = new THREE.Vector3();
   private disposed = false;
 
   constructor(options: SceneManagerOptions) {
@@ -293,6 +297,19 @@ export class SceneManager {
     };
   }
 
+  /**
+   * Applica un micro camera-shake smorzato (non altera permanentemente OrbitControls).
+   */
+  public addCameraShake(intensity = 0.22, duration = 0.28): void {
+    if (this.disposed) return;
+    const clampedIntensity = Math.min(0.65, Math.max(0.02, intensity));
+    if (clampedIntensity >= this.shakeIntensity || this.shakeElapsed >= this.shakeDuration) {
+      this.shakeIntensity = clampedIntensity;
+      this.shakeDuration = Math.max(0.08, duration);
+      this.shakeElapsed = 0;
+    }
+  }
+
   public onUpdate(callback: FrameUpdateCallback): () => void {
     this.updateCallbacks.add(callback);
     return () => {
@@ -319,7 +336,32 @@ export class SceneManager {
         callback(delta, elapsed);
       }
 
+      // Micro camera-shake temporaneo applicato solo durante il render frame
+      const hasShake = this.shakeElapsed < this.shakeDuration && this.shakeIntensity > 0.001;
+      if (hasShake) {
+        this.shakeElapsed += delta;
+        const progress = Math.min(this.shakeElapsed / Math.max(this.shakeDuration, 0.001), 1);
+        const decay = (1 - progress) * (1 - progress);
+        const mag = this.shakeIntensity * decay;
+        this.shakeOffset.set(
+          (Math.random() - 0.5) * 2 * mag,
+          (Math.random() - 0.5) * 1.4 * mag,
+          (Math.random() - 0.5) * 2 * mag,
+        );
+        this.camera.position.add(this.shakeOffset);
+        this.controls.target.add(this.shakeOffset);
+        this.camera.updateMatrixWorld();
+      } else {
+        this.shakeIntensity = 0;
+      }
+
       this.renderer.render(this.scene, this.camera);
+
+      if (hasShake) {
+        this.camera.position.sub(this.shakeOffset);
+        this.controls.target.sub(this.shakeOffset);
+        this.camera.updateMatrixWorld();
+      }
     };
     tick();
   }
