@@ -261,16 +261,34 @@ export class AthleteTurntablePreview {
     this.turntableGroup.add(handle.root);
     this.unitHandle = handle;
 
-    // Auto-framing per adattare perfettamente sia Goblin compatti sia Valkyrie/Orc torreggianti
-    const box = new THREE.Box3().setFromObject(handle.root);
+    // Auto-framing calcolato solo sulle mesh effettivamente visibili
+    // (esclude decorazioni tattiche nascoste come readyPip e stendardo bandiera)
+    handle.root.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    const meshBox = new THREE.Box3();
+    const expandVisible = (obj: THREE.Object3D): void => {
+      if (!obj.visible) return;
+      if (obj instanceof THREE.Mesh) {
+        meshBox.setFromObject(obj);
+        box.union(meshBox);
+      }
+      for (const child of obj.children) {
+        expandVisible(child);
+      }
+    };
+    expandVisible(handle.root);
+    if (box.isEmpty()) {
+      box.setFromObject(handle.root);
+    }
+
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
     box.getSize(size);
     box.getCenter(center);
 
-    const maxDim = Math.max(size.y, size.x * 1.1, 0.78);
+    const maxDim = Math.max(size.y, size.x * 1.15, 0.72);
     const dist = maxDim * 2.15;
-    this.camera.position.set(0, center.y + maxDim * 0.24, dist);
+    this.camera.position.set(0, center.y + maxDim * 0.22, dist);
     this.camera.lookAt(0, center.y * 0.96, 0);
   }
 
