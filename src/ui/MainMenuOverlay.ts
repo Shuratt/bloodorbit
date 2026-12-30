@@ -53,8 +53,8 @@ export class MainMenuOverlay {
     if (!btn) return;
     btn.classList.toggle('is-muted', muted);
     btn.setAttribute('aria-pressed', String(muted));
-    btn.title = muted ? 'Riattiva Audio (M)' : 'Silenzia Audio (M)';
-    btn.innerHTML = `${getActionIconSvg(muted ? 'AUDIO_OFF' : 'AUDIO_ON', 15)}<span>${muted ? 'MUTO' : 'AUDIO'}</span><kbd>M</kbd>`;
+    btn.setAttribute('aria-label', muted ? 'Riattiva Audio (M)' : 'Silenzia Audio (M)');
+    btn.innerHTML = `${getActionIconSvg(muted ? 'AUDIO_OFF' : 'AUDIO_ON', 16)}`;
   }
 
   public render(): void {
@@ -77,31 +77,14 @@ export class MainMenuOverlay {
       <div class="menu-vignette" aria-hidden="true"></div>
       <div class="menu-scanlines" aria-hidden="true"></div>
 
-      <div class="menu-telemetry-frame" aria-hidden="true">
-        <div class="menu-telemetry menu-telemetry--tr">
-          <span class="menu-telemetry__dot"></span>
-          <span>ARENA LINK // LIVE FEED 16×10</span>
-        </div>
-        <div class="menu-telemetry menu-telemetry--br">
-          <span>ORBITAL SECTOR 09 · BEST-OF-3</span>
-        </div>
-      </div>
-
       ${
         this.onToggleMute
-          ? `<button type="button" class="menu-mute-btn ${this.muted ? 'is-muted' : ''}" data-menu-action="toggle-mute" aria-pressed="${this.muted}" title="${this.muted ? 'Riattiva Audio (M)' : 'Silenzia Audio (M)'}">${getActionIconSvg(this.muted ? 'AUDIO_OFF' : 'AUDIO_ON', 15)}<span>${this.muted ? 'MUTO' : 'AUDIO'}</span><kbd>M</kbd></button>`
+          ? `<button type="button" class="menu-mute-btn ${this.muted ? 'is-muted' : ''}" data-menu-action="toggle-mute" data-tt-kind="control" data-tt-control="mute" aria-pressed="${this.muted}" aria-label="${this.muted ? 'Riattiva Audio (M)' : 'Silenzia Audio (M)'}">${getActionIconSvg(this.muted ? 'AUDIO_OFF' : 'AUDIO_ON', 16)}</button>`
           : ''
       }
 
       <div class="menu-stage">
         <div class="menu-hero">
-          <div class="menu-eyebrow">
-            <span class="menu-eyebrow__glyph">${getActionIconSvg('ORBIT', 14)}</span>
-            <span class="menu-eyebrow__text">SEASON 09</span>
-            <span class="menu-eyebrow__sep"></span>
-            <span class="menu-eyebrow__league">CYBER-ARENA LEAGUE</span>
-          </div>
-
           <div class="menu-logo-lockup">
             <div class="menu-logo-row">
               <h1 class="menu-logo" aria-label="BloodOrbit">
@@ -125,7 +108,6 @@ export class MainMenuOverlay {
               <span class="menu-btn__icon">${getActionIconSvg('SPRINT', 19)}</span>
               <span class="menu-btn__text">
                 <strong>Gioca Partita</strong>
-                <small>Avvia il Draft · 1000 CR</small>
               </span>
               <span class="menu-btn__key">ENTER</span>
               <span class="menu-btn__arrow">${getActionIconSvg('ARROW_RIGHT', 16)}</span>
@@ -136,7 +118,6 @@ export class MainMenuOverlay {
               <span class="menu-btn__icon">${getActionIconSvg('BOOK', 18)}</span>
               <span class="menu-btn__text">
                 <strong>Codex Atleti &amp; Regole</strong>
-                <small>6 Classi · 10 Kit Unici · 5 Zone</small>
               </span>
               <span class="menu-btn__key">C</span>
               <span class="menu-btn__arrow">${getActionIconSvg('ARROW_RIGHT', 15)}</span>
@@ -147,18 +128,11 @@ export class MainMenuOverlay {
               <span class="menu-btn__icon">${getActionIconSvg('CONTROLS', 18)}</span>
               <span class="menu-btn__text">
                 <strong>Controlli</strong>
-                <small>Camera 3D · Scorciatoie Tattiche</small>
               </span>
               <span class="menu-btn__key">K</span>
               <span class="menu-btn__arrow">${getActionIconSvg('ARROW_RIGHT', 15)}</span>
             </button>
           </nav>
-
-          <div class="menu-badges">
-            <span>${getActionIconSvg('FLAG_BASE', 12)} CTF · Best of 3</span>
-            <span>${getActionIconSvg('ELEVATION', 12)} Arena 16×10 · Quota 0–3</span>
-            <span>${getActionIconSvg('ABILITY', 12)} 10 Atleti Unici</span>
-          </div>
         </div>
       </div>
 
@@ -250,7 +224,7 @@ export class MainMenuOverlay {
                         ? 'PLASMA'
                         : 'ABILITY';
               return `
-                <article class="codex-zone-card" style="--zone-accent: ${hexToCss(spec.colorHex)}">
+                <article class="codex-zone-card" style="--zone-accent: ${hexToCss(spec.colorHex)}" data-tt-kind="zone" data-tt-zone="${zoneKey}">
                   <div class="codex-zone-card__head">
                     <span class="codex-zone-icon">${getActionIconSvg(zoneIcon, 16)}</span>
                     <span class="codex-zone-pill">${escapeHtml(spec.shortTag)}</span>
@@ -273,7 +247,7 @@ export class MainMenuOverlay {
             const s = athlete.baseStats;
             const { realName, callsign } = splitAthleteName(athlete.name, athlete.nickname);
             return `
-              <article class="codex-athlete-card" style="--card-accent: ${accent}">
+              <article class="codex-athlete-card" style="--card-accent: ${accent}" data-tt-kind="athlete" data-tt-athlete="${athlete.id}">
                 <span class="codex-athlete-card__wm" aria-hidden="true">${getRoleEmblemSvg(athlete.role, 72)}</span>
                 <div class="codex-athlete-card__top">
                   <div class="role-icon-badge" style="color:${accent};border-color:${accent}77">${getRoleEmblemSvg(athlete.role, 18)}</div>
@@ -284,24 +258,15 @@ export class MainMenuOverlay {
                   <span class="cost-diamond-pill">${athlete.cost}<small>CR</small></span>
                 </div>
                 <div class="codex-athlete-card__stats">
-                  <span>HP <b>${s.maxHp}</b></span>
-                  <span>MOV <b>${s.mov}</b></span>
-                  <span>FOR <b>${s.for}</b></span>
-                  <span>AGI <b>${s.agi}</b></span>
-                  <span>ARM <b>${s.arm}</b></span>
+                  <span data-tt-kind="stat" data-tt-stat="HP">HP <b>${s.maxHp}</b></span>
+                  <span data-tt-kind="stat" data-tt-stat="MOV">MOV <b>${s.mov}</b></span>
+                  <span data-tt-kind="stat" data-tt-stat="FOR">FOR <b>${s.for}</b></span>
+                  <span data-tt-kind="stat" data-tt-stat="AGI">AGI <b>${s.agi}</b></span>
+                  <span data-tt-kind="stat" data-tt-stat="ARM">ARM <b>${s.arm}</b></span>
                 </div>
-                <div class="codex-athlete-card__kit">
-                  <div class="codex-kit-line">
-                    <span class="kit-icon kit-icon--active">${getAbilityIconSvg(active.id, 13)}</span>
-                    <span class="tag-active">ATTIVA</span>
-                    <strong>${escapeHtml(active.name)}</strong>
-                    <small>CD ${active.cooldown} · R${active.range}</small>
-                  </div>
-                  <div class="codex-kit-line">
-                    <span class="kit-icon kit-icon--passive">${getActionIconSvg('PASSIVE', 12)}</span>
-                    <span class="tag-passive">PASSIVA</span>
-                    <strong>${escapeHtml(athlete.passive.name)}</strong>
-                  </div>
+                <div class="codex-athlete-card__kit codex-athlete-card__kit--icons">
+                  <span class="kit-icon kit-icon--active kit-icon--lg" data-tt-kind="ability" data-tt-athlete="${athlete.id}" aria-label="Abilità attiva: ${escapeHtml(active.name)}">${getAbilityIconSvg(active.id, 16)}</span>
+                  <span class="kit-icon kit-icon--passive kit-icon--lg" data-tt-kind="passive" data-tt-athlete="${athlete.id}" aria-label="Passiva: ${escapeHtml(athlete.passive.name)}">${getActionIconSvg('PASSIVE', 15)}</span>
                 </div>
               </article>
             `;

@@ -43,7 +43,26 @@ import {
 import { getUnitActiveAbility } from './entities';
 import { type MatchAnimationEvent, MatchManager } from './state';
 import type { GridCoord, TeamId } from './types/game';
-import { DraftOverlay, MainMenuOverlay, MatchHud, WorldOverlays } from './ui';
+import {
+  DraftOverlay,
+  MainMenuOverlay,
+  MatchHud,
+  SmartTooltipManager,
+  WorldOverlays,
+  buildAbilityTooltip,
+  buildAthleteTemplateTooltip,
+  buildControlTooltip,
+  buildCoreActionTooltip,
+  buildFlagStatusTooltip,
+  buildPassiveTooltip,
+  buildSpecialZoneTooltip,
+  buildStatTooltip,
+  buildUnitInstanceTooltip,
+  buildWorldTargetTooltip,
+  hexToCss,
+} from './ui';
+import { getRosterTemplateById, getUnitPassive } from './entities';
+import type { SpecialZoneType } from './types/game';
 
 function bootstrap(): () => void {
   const app = document.getElementById('app');
@@ -192,6 +211,113 @@ function bootstrap(): () => void {
   });
   const draftOverlay = new DraftOverlay(app, manager);
   const worldOverlays = new WorldOverlays(app, manager, sceneManager.camera);
+  const tooltipManager = new SmartTooltipManager(app);
+
+  const SPECIAL_ZONE_KEYS = new Set<string>([
+    'ROLLER_BOOST',
+    'WARP_CONDUIT',
+    'JUMP_PAD',
+    'PLASMA_HAZARD',
+    'ARCANE_NODE',
+  ]);
+
+  const unsubTooltipResolver = tooltipManager.registerDomResolver((el) => {
+    const kind = el.dataset.ttKind;
+    const state = manager.getState();
+
+    if (kind === 'athlete') {
+      const id = el.dataset.ttAthlete;
+      const athlete = id ? getRosterTemplateById(id) : null;
+      return athlete ? buildAthleteTemplateTooltip(athlete) : null;
+    }
+
+    if (kind === 'unit') {
+      const id = el.dataset.ttUnit;
+      const unit = id ? getUnitById(state.units, id) : null;
+      return unit ? buildUnitInstanceTooltip(unit, state) : null;
+    }
+
+    if (kind === 'ability') {
+      if (el.dataset.ttAthlete) {
+        const athlete = getRosterTemplateById(el.dataset.ttAthlete);
+        if (!athlete) return null;
+        const def = getClassDefinition(athlete.classId);
+        const ab = athlete.abilities[0] ?? def.activeAbility;
+        return buildAbilityTooltip(ab, {
+          accent: hexToCss(def.accentColorHex),
+          idPrefix: `ab-${athlete.id}`,
+        });
+      }
+      if (el.dataset.ttUnit) {
+        const unit = getUnitById(state.units, el.dataset.ttUnit);
+        if (!unit) return null;
+        const def = getClassDefinition(unit.classId);
+        const ab = getUnitActiveAbility(unit);
+        return buildAbilityTooltip(ab, {
+          accent: hexToCss(def.accentColorHex),
+          currentCooldown: unit.cooldowns[ab.id] ?? 0,
+          idPrefix: `ab-u-${unit.id}`,
+        });
+      }
+      return null;
+    }
+
+    if (kind === 'passive') {
+      if (el.dataset.ttAthlete) {
+        const athlete = getRosterTemplateById(el.dataset.ttAthlete);
+        return athlete ? buildPassiveTooltip(athlete.passive, `pas-${athlete.id}`) : null;
+      }
+      if (el.dataset.ttUnit) {
+        const unit = getUnitById(state.units, el.dataset.ttUnit);
+        return unit ? buildPassiveTooltip(getUnitPassive(unit), `pas-u-${unit.id}`) : null;
+      }
+      return null;
+    }
+
+    if (kind === 'action') {
+      const actionId = el.dataset.ttAction;
+      return actionId ? buildCoreActionTooltip(actionId) : null;
+    }
+
+    if (kind === 'stat') {
+      const statKey = el.dataset.ttStat;
+      return statKey ? buildStatTooltip(statKey) : null;
+    }
+
+    if (kind === 'zone') {
+      const zoneKey = el.dataset.ttZone;
+      if (zoneKey && SPECIAL_ZONE_KEYS.has(zoneKey)) {
+        return buildSpecialZoneTooltip(zoneKey as SpecialZoneType, {
+          isOverdrive: state.isOverdriveActive,
+        });
+      }
+      return null;
+    }
+
+    if (kind === 'control') {
+      const ctrlId = el.dataset.ttControl;
+      return ctrlId ? buildControlTooltip(ctrlId) : null;
+    }
+
+    if (kind === 'flag') {
+      const team = el.dataset.ttFlag === 'AI' ? 'AI' : el.dataset.ttFlag === 'PLAYER' ? 'PLAYER' : null;
+      return team ? buildFlagStatusTooltip(state.flags[team], state) : null;
+    }
+
+    return null;
+  });
+
+  const syncWorldTooltip = (coord: GridCoord | null): void => {
+    const state = manager.getState();
+    if (!coord || state.phase === 'MAIN_MENU' || state.phase === 'DRAFT') {
+      tooltipManager.setWorldTarget(null);
+      return;
+    }
+    const payload = buildWorldTargetTooltip(coord, state, (unit) =>
+      state.phase !== 'DEPLOYMENT' || unit.team === 'AI' || manager.isUnitDeployed(unit.id),
+    );
+    tooltipManager.setWorldTarget(payload);
+  };
   let tackleZonesVisible = false;
   const toggleTackleZones = (): void => {
     tackleZonesVisible = !tackleZonesVisible;
@@ -557,7 +683,6 @@ function bootstrap(): () => void {
     if (state.phase !== 'PLAYER_TURN' || !hoveredCoord) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, null);
-      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -567,7 +692,6 @@ function bootstrap(): () => void {
     if (!selected || selected.team !== 'PLAYER' || !isUnitOnField(selected)) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
-      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -625,7 +749,6 @@ function bootstrap(): () => void {
         ]);
       }
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
-      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -639,7 +762,6 @@ function bootstrap(): () => void {
         passEval.isHandoff || hasLineOfSight(state.board, selected.position, hoveredUnit.position);
       arenaView.setLineOfSightPreview(selected.position, hoveredUnit.position, clearLoS);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
-      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -750,7 +872,6 @@ function bootstrap(): () => void {
       }
 
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
-      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -761,7 +882,6 @@ function bootstrap(): () => void {
     if (!canPreviewMove) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
-      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -769,7 +889,6 @@ function bootstrap(): () => void {
     if (!info) {
       arenaView.setPathPreview(null, null);
       worldOverlays.setHoveredInfo(hoveredCoord, null, selected);
-      matchHud.setHoveredInfo(hoveredCoord, null);
       return;
     }
 
@@ -785,11 +904,15 @@ function bootstrap(): () => void {
     const steps = pathRes?.path ?? info.path;
     arenaView.setPathPreview(selected.position, steps);
     worldOverlays.setHoveredInfo(hoveredCoord, steps, selected);
-    matchHud.setHoveredInfo(hoveredCoord, steps);
   };
 
+  let lastTooltipPhase = manager.getState().phase;
   const handleStateChanged = (): void => {
     const state = manager.getState();
+    if (state.phase !== lastTooltipPhase) {
+      lastTooltipPhase = state.phase;
+      tooltipManager.resetAll();
+    }
     const isMenu = state.phase === 'MAIN_MENU';
     menuDioramaGroup.visible = isMenu;
     sceneManager.setMenuOrbitMode(isMenu);
@@ -803,6 +926,7 @@ function bootstrap(): () => void {
     syncFlagVisuals();
     syncDecoyVisuals();
     syncBoardHighlights();
+    syncWorldTooltip(hoveredCoord);
 
     if (state.phase === 'DRAFT' || state.phase === 'MAIN_MENU') {
       aiRunSeq += 1;
@@ -1225,6 +1349,7 @@ function bootstrap(): () => void {
     hoveredCoord = nextCoord;
     arenaView.setHoveredCoord(nextCoord);
     updateHoverPathPreview();
+    syncWorldTooltip(nextCoord);
   });
 
   const unsubClick = raycaster.onClick((hit) => {
@@ -1492,6 +1617,8 @@ function bootstrap(): () => void {
     ambientParticlesGeo.dispose();
     ambientParticlesMat.dispose();
     vfxManager.dispose();
+    unsubTooltipResolver();
+    tooltipManager.dispose();
     worldOverlays.dispose();
     mainMenuOverlay.dispose();
     draftOverlay.dispose();

@@ -30,6 +30,7 @@ interface UnitChipRefs {
   lastMaxHp: number;
   lastElev: number;
   lastHasFlag: boolean;
+  lastExpanded: boolean;
   cachedWidth: number;
   cachedHeight: number;
   flashTimer: number | null;
@@ -243,26 +244,40 @@ export class WorldOverlays {
         chip.lastMaxHp = unit.stats.maxHp;
       }
 
+      const isSelected = state.selectedUnitId === unit.id;
+      const isHovered =
+        this.hoveredCoord !== null &&
+        unit.position.x === this.hoveredCoord.x &&
+        unit.position.z === this.hoveredCoord.z;
+      const isExpanded = isSelected || isHovered;
+
       if (unit.hasFlag !== chip.lastHasFlag) {
         chip.flagTag.style.display = unit.hasFlag ? 'inline-flex' : 'none';
         chip.el.classList.toggle('unit-chip--carrier', unit.hasFlag);
         chip.lastHasFlag = unit.hasFlag;
-        this.updateChipCachedSize(chip, unit);
+        this.updateChipCachedSize(chip, unit, isExpanded);
       }
 
-      chip.el.classList.toggle('unit-chip--selected', state.selectedUnitId === unit.id);
+      chip.el.classList.toggle('unit-chip--selected', isSelected);
+      chip.el.classList.toggle('unit-chip--expanded', isExpanded);
+
+      if (isExpanded !== chip.lastExpanded) {
+        chip.lastExpanded = isExpanded;
+        chip.nameEl.style.display = isExpanded ? 'inline-block' : 'none';
+        chip.hpText.style.display = isExpanded ? 'inline-block' : 'none';
+        chip.elevBadge.style.display = isExpanded && unit.elevation > 0 ? 'inline-flex' : 'none';
+        this.updateChipCachedSize(chip, unit, isExpanded);
+      }
 
       if (unit.elevation !== chip.lastElev) {
         if (unit.elevation > 0) {
-          chip.elevBadge.style.display = 'inline-flex';
           chip.elevText.textContent = `h${unit.elevation}`;
-        } else {
-          chip.elevBadge.style.display = 'none';
         }
+        chip.elevBadge.style.display = isExpanded && unit.elevation > 0 ? 'inline-flex' : 'none';
         chip.lastElev = unit.elevation;
-        this.updateChipCachedSize(chip, unit);
+        this.updateChipCachedSize(chip, unit, isExpanded);
       } else if (hpChanged) {
-        this.updateChipCachedSize(chip, unit);
+        this.updateChipCachedSize(chip, unit, isExpanded);
       }
 
       let dotClass = 'dot--ready';
@@ -591,10 +606,11 @@ export class WorldOverlays {
     const nameEl = document.createElement('span');
     nameEl.className = 'unit-chip__name';
     nameEl.textContent = unit.name.split(' ')[0] ?? unit.name;
+    nameEl.style.display = 'none';
 
     const elevBadge = document.createElement('span');
     elevBadge.className = 'unit-chip__elev';
-    elevBadge.style.display = unit.elevation > 0 ? 'inline-flex' : 'none';
+    elevBadge.style.display = 'none';
     const elevText = document.createElement('span');
     elevText.textContent = unit.elevation > 0 ? `h${unit.elevation}` : '';
     elevBadge.append(elevText);
@@ -602,6 +618,7 @@ export class WorldOverlays {
     const hpText = document.createElement('span');
     hpText.className = 'unit-chip__hp-num';
     hpText.textContent = `${unit.stats.hp}`;
+    hpText.style.display = 'none';
 
     top.append(dot, nameEl, elevBadge, hpText);
 
@@ -623,23 +640,30 @@ export class WorldOverlays {
       lastMaxHp: unit.stats.maxHp,
       lastElev: unit.elevation,
       lastHasFlag: unit.hasFlag,
-      cachedWidth: 88,
-      cachedHeight: 28,
+      lastExpanded: false,
+      cachedWidth: 56,
+      cachedHeight: 14,
       flashTimer: null,
       flashRafId: null,
     };
-    this.updateChipCachedSize(chip, unit);
+    this.updateChipCachedSize(chip, unit, false);
     this.updateHpTicks(chip, unit.stats.hp, unit.stats.maxHp);
     return chip;
   }
 
-  private updateChipCachedSize(chip: UnitChipRefs, unit: UnitInstance): void {
+  private updateChipCachedSize(chip: UnitChipRefs, unit: UnitInstance, isExpanded: boolean): void {
+    const tickW = Math.min(unit.stats.maxHp, 18) * 3.8 + 18;
+    if (!isExpanded) {
+      chip.cachedWidth = Math.max(46, Math.round(tickW));
+      chip.cachedHeight = 14 + (unit.hasFlag ? 16 : 0);
+      return;
+    }
     const shortName = unit.name.split(' ')[0] ?? unit.name;
     const hpDigits = String(unit.stats.hp).length;
     const elevExtra = unit.elevation > 0 ? 22 : 0;
     const estimatedW = 34 + shortName.length * 6.5 + hpDigits * 7 + elevExtra;
-    const tickW = Math.min(unit.stats.maxHp, 18) * 5.2 + 12;
-    chip.cachedWidth = Math.max(86, Math.round(Math.max(estimatedW, tickW)));
+    const expandedTickW = Math.min(unit.stats.maxHp, 18) * 5.2 + 12;
+    chip.cachedWidth = Math.max(86, Math.round(Math.max(estimatedW, expandedTickW)));
     chip.cachedHeight = 28 + (unit.hasFlag ? 16 : 0);
   }
 

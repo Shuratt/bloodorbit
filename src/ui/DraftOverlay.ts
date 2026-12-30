@@ -55,14 +55,6 @@ const SYNERGY_DEFS: Array<{
   { key: 'support', label: 'Supporto', color: '#00ffa3' },
 ];
 
-function getWeightClass(athlete: RosterAthleteTemplate): string {
-  const mass = athlete.baseStats.maxHp + athlete.baseStats.for * 2 + athlete.baseStats.arm * 2.5;
-  if (mass >= 36) return 'CLASSE COLOSSALE';
-  if (mass >= 28) return 'CLASSE PESANTE';
-  if (mass >= 21) return 'CLASSE MEDIA';
-  return 'CLASSE LEGGERA';
-}
-
 function computeTeamSynergy(roster: ReadonlyArray<RosterAthleteTemplate>): TeamSynergyMetrics {
   if (roster.length === 0) {
     return { mobility: 0, impact: 0, control: 0, support: 0 };
@@ -336,7 +328,7 @@ export class DraftOverlay {
         const accent = hexToCss(def.accentColorHex);
         const { realName, callsign } = splitAthleteName(athlete.name, athlete.nickname);
         return `
-          <div class="dock-slot dock-slot--filled" style="--slot-accent:${accent}" data-inspect-athlete="${athlete.id}">
+          <div class="dock-slot dock-slot--filled" style="--slot-accent:${accent}" data-inspect-athlete="${athlete.id}" data-tt-kind="athlete" data-tt-athlete="${athlete.id}">
             <div class="dock-slot__icon" style="color:${accent}">${getRoleEmblemSvg(athlete.role, 18)}</div>
             <div class="dock-slot__info">
               <div class="dock-slot__name">${escapeHtml(realName)} <em class="callsign-inline" style="color:${accent}">"${escapeHtml(callsign)}"</em></div>
@@ -451,66 +443,36 @@ export class DraftOverlay {
     const def = CLASS_DEFINITIONS[athlete.classId];
     const accent = hexToCss(def.accentColorHex);
     const active = athlete.abilities[0] ?? def.activeAbility;
-    const s = athlete.baseStats;
     const canAfford = creditsLeft >= athlete.cost;
     const isInspected = athlete.id === this.inspectedAthleteId;
-    const { realName, callsign } = splitAthleteName(athlete.name, athlete.nickname);
-
-    let statusCls = 'status-avail';
-    let statusLabel = 'Libero';
-    if (isRecruited) {
-      statusCls = 'status-recruited';
-      statusLabel = 'In Rosa';
-    } else if (!canAfford) {
-      statusCls = 'status-locked';
-      statusLabel = 'Budget';
-    }
+    const { callsign } = splitAthleteName(athlete.name, athlete.nickname);
 
     return `
       <article
-        class="draft-row-card ${isRecruited ? 'is-recruited' : ''} ${isInspected ? 'is-inspected' : ''}"
+        class="draft-row-card draft-row-card--compact ${isRecruited ? 'is-recruited' : ''} ${isInspected ? 'is-inspected' : ''} ${!isRecruited && !canAfford ? 'is-unaffordable' : ''}"
         style="--card-accent:${accent}"
         data-inspect-athlete="${athlete.id}"
+        data-tt-kind="athlete"
+        data-tt-athlete="${athlete.id}"
       >
         <span class="draft-row-card__stripe" aria-hidden="true"></span>
-        <span class="draft-row-card__watermark" aria-hidden="true">${getRoleEmblemSvg(athlete.role, 86)}</span>
-
-        <div class="draft-row-card__top">
-          <div class="role-icon-badge" style="color:${accent};border-color:${accent}88">
-            ${getRoleEmblemSvg(athlete.role, 18)}
-          </div>
-          <div class="draft-row-card__identity">
-            <div class="draft-row-card__callsign-row">
-              <span class="draft-row-card__callsign" style="color:${accent}">"${escapeHtml(callsign)}"</span>
-              <span class="draft-row-card__role">${escapeHtml(athlete.roleLabel)}</span>
-            </div>
-            <div class="draft-row-card__name">${escapeHtml(realName)}</div>
-          </div>
-          <div class="draft-row-card__cost-wrap">
-            <div class="cost-diamond-pill">
-              <strong>${athlete.cost}</strong><small>CR</small>
-            </div>
-            <span class="draft-row-status ${statusCls}">${statusLabel}</span>
-          </div>
+        <div class="role-icon-badge" style="color:${accent};border-color:${accent}88">
+          ${getRoleEmblemSvg(athlete.role, 18)}
         </div>
-
-        <div class="draft-row-card__stats-strip">
-          <span class="mini-stat-chip"><em>HP</em><b>${s.maxHp}</b></span>
-          <span class="mini-stat-chip"><em>MOV</em><b>${s.mov}</b></span>
-          <span class="mini-stat-chip"><em>FOR</em><b>${s.for}</b></span>
-          <span class="mini-stat-chip"><em>AGI</em><b>${s.agi}</b></span>
-          <span class="mini-stat-chip"><em>ARM</em><b>${s.arm}</b></span>
+        <div class="draft-row-card__identity">
+          <div class="draft-row-card__callsign" style="color:${accent}">${escapeHtml(callsign)}</div>
+          <div class="draft-row-card__role">${escapeHtml(def.displayName)}</div>
         </div>
-
-        <div class="draft-row-card__abilities">
-          <span class="draft-row-ability">
-            <i class="kit-icon kit-icon--active">${getAbilityIconSvg(active.id, 13)}</i>
-            <em>${escapeHtml(active.name)}</em>
-          </span>
-          <span class="draft-row-ability">
-            <i class="kit-icon kit-icon--passive">${getActionIconSvg('PASSIVE', 12)}</i>
-            <em>${escapeHtml(athlete.passive.name)}</em>
-          </span>
+        <div class="draft-row-card__micro-icons">
+          <span class="kit-icon kit-icon--active" data-tt-kind="ability" data-tt-athlete="${athlete.id}" aria-label="${escapeHtml(active.name)}">${getAbilityIconSvg(active.id, 13)}</span>
+          <span class="kit-icon kit-icon--passive" data-tt-kind="passive" data-tt-athlete="${athlete.id}" aria-label="${escapeHtml(athlete.passive.name)}">${getActionIconSvg('PASSIVE', 12)}</span>
+        </div>
+        <div class="draft-row-card__cost-wrap">
+          ${
+            isRecruited
+              ? `<span class="draft-row-check" aria-label="Reclutato">${getActionIconSvg('CHECK', 14)}</span>`
+              : `<div class="cost-diamond-pill ${!canAfford ? 'is-dim' : ''}"><strong>${athlete.cost}</strong><small>CR</small></div>`
+          }
         </div>
       </article>
     `;
@@ -531,7 +493,7 @@ export class DraftOverlay {
     }).join('');
 
     return `
-      <div class="inspector-stat">
+      <div class="inspector-stat" data-tt-kind="stat" data-tt-stat="${label}">
         <span class="inspector-stat__label">${iconSvg ?? ''}${label}</span>
         <div class="inspector-stat__cells" style="--cell-count:${max}">${cells}</div>
         <strong class="inspector-stat__val" style="color:${color}">${val}</strong>
@@ -555,8 +517,6 @@ export class DraftOverlay {
     const check = this.manager.canAddDraftAthlete(athlete.id);
     const creditsLeft = this.manager.getState().creditsRemaining.PLAYER;
     const { realName, callsign } = splitAthleteName(athlete.name, athlete.nickname);
-    const weightClass = getWeightClass(athlete);
-    const sectorCode = `SEC-${String(ROSTER_POOL.indexOf(athlete) + 1).padStart(2, '0')}`;
 
     this.root.querySelectorAll<HTMLElement>('.draft-row-card').forEach((card) => {
       card.classList.toggle('is-inspected', card.dataset.inspectAthlete === athlete.id);
@@ -594,16 +554,10 @@ export class DraftOverlay {
               <span class="tele-corner tele-corner--tr"></span>
               <span class="tele-corner tele-corner--bl"></span>
               <span class="tele-corner tele-corner--br"></span>
-              <span class="tele-tag tele-tag--tl" id="insp-tele-tl"></span>
-              <span class="tele-tag tele-tag--tr" id="insp-tele-tr"></span>
-              <span class="tele-tag tele-tag--bl" id="insp-tele-bl"></span>
-              <span class="tele-axis tele-axis--l"></span>
-              <span class="tele-axis tele-axis--r"></span>
             </div>
             <div class="draft-showcase__slot" id="draft-inspector-3d-slot"></div>
             <div class="draft-showcase__hint">
               ${getActionIconSvg('DRAG', 12)}
-              <span>Trascina per ruotare</span>
             </div>
           </div>
 
@@ -654,7 +608,7 @@ export class DraftOverlay {
     const classEl = panel.querySelector<HTMLElement>('#insp-class');
     if (classEl) {
       classEl.style.color = accent;
-      classEl.textContent = `${def.displayName} // ${athlete.roleLabel}`;
+      classEl.textContent = def.displayName;
     }
     const nameEl = panel.querySelector<HTMLElement>('#insp-name');
     if (nameEl) {
@@ -667,12 +621,6 @@ export class DraftOverlay {
     if (glowEl) {
       glowEl.style.background = `radial-gradient(circle, ${accent}2e 0%, transparent 72%)`;
     }
-    const tl = panel.querySelector<HTMLElement>('#insp-tele-tl');
-    if (tl) tl.textContent = `${sectorCode} // HOLO-BAY`;
-    const tr = panel.querySelector<HTMLElement>('#insp-tele-tr');
-    if (tr) tr.textContent = weightClass;
-    const bl = panel.querySelector<HTMLElement>('#insp-tele-bl');
-    if (bl) bl.textContent = `ID: ${athlete.id.toUpperCase()}`;
 
     const descEl = panel.querySelector<HTMLElement>('#insp-desc');
     if (descEl) descEl.textContent = athlete.description;
@@ -691,23 +639,15 @@ export class DraftOverlay {
     const abilitiesEl = panel.querySelector<HTMLElement>('#insp-abilities');
     if (abilitiesEl) {
       abilitiesEl.innerHTML = `
-        <div class="inspector-ability inspector-ability--active">
-          <div class="inspector-ability__head">
-            <span class="inspector-ability__icon">${getAbilityIconSvg(active.id, 18)}</span>
-            <span class="tag-active">ATTIVA</span>
-            <strong>${escapeHtml(active.name)}</strong>
-            <span class="inspector-ability__meta">CD ${active.cooldown} · R${active.range}</span>
-          </div>
-          <p>${escapeHtml(active.description)}</p>
+        <div class="inspector-ability-chip inspector-ability-chip--active" data-tt-kind="ability" data-tt-athlete="${athlete.id}">
+          <span class="inspector-ability__icon">${getAbilityIconSvg(active.id, 15)}</span>
+          <strong>${escapeHtml(active.name)}</strong>
+          <span class="inspector-ability__meta">CD ${active.cooldown} · R${active.range}</span>
         </div>
 
-        <div class="inspector-ability inspector-ability--passive">
-          <div class="inspector-ability__head">
-            <span class="inspector-ability__icon inspector-ability__icon--passive">${getActionIconSvg('PASSIVE', 15)}</span>
-            <span class="tag-passive">PASSIVA</span>
-            <strong>${escapeHtml(athlete.passive.name)}</strong>
-          </div>
-          <p>${escapeHtml(athlete.passive.description)}</p>
+        <div class="inspector-ability-chip inspector-ability-chip--passive" data-tt-kind="passive" data-tt-athlete="${athlete.id}">
+          <span class="inspector-ability__icon inspector-ability__icon--passive">${getActionIconSvg('PASSIVE', 14)}</span>
+          <strong>${escapeHtml(athlete.passive.name)}</strong>
         </div>
       `;
     }

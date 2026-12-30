@@ -46,7 +46,11 @@ export type CoreActionIconId =
   | 'KD'
   | 'AUDIO_ON'
   | 'AUDIO_OFF'
-  | 'AUTO_CAM';
+  | 'AUTO_CAM'
+  | 'LOCK'
+  | 'LOG'
+  | 'CHEVRON_DOWN'
+  | 'CHEVRON_UP';
 
 function svgWrap(size: number, body: string, className = '', viewBox = '0 0 24 24'): string {
   const cls = className ? ` class="${className}"` : '';
@@ -691,6 +695,41 @@ export function getActionIconSvg(
           <circle cx="9.2" cy="12" r="2" stroke-width="1.5"/>
           <path d="M6.2 4.2A7.5 7.5 0 0 1 13.5 4.2" stroke-opacity="0.75" stroke-width="1.35"/>
         `,
+        className,
+      );
+
+    case 'LOCK':
+      return svgWrap(
+        size,
+        `
+          <rect x="5" y="10.5" width="14" height="10" rx="2" fill="currentColor" fill-opacity="0.22"/>
+          <path d="M8 10.5V7.5A4 4 0 0 1 16 7.5V10.5" stroke-width="1.8"/>
+          <circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/>
+        `,
+        className,
+      );
+
+    case 'LOG':
+      return svgWrap(
+        size,
+        `
+          <path d="M5 6.5H19M5 12H15M5 17.5H11" stroke-width="1.9"/>
+          <circle cx="18" cy="17.5" r="1.8" fill="currentColor" fill-opacity="0.4"/>
+        `,
+        className,
+      );
+
+    case 'CHEVRON_DOWN':
+      return svgWrap(
+        size,
+        `<path d="M6 9.5L12 15.5L18 9.5" stroke-width="2"/>`,
+        className,
+      );
+
+    case 'CHEVRON_UP':
+      return svgWrap(
+        size,
+        `<path d="M6 14.5L12 8.5L18 14.5" stroke-width="2"/>`,
         className,
       );
   }
