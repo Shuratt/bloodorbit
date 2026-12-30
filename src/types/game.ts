@@ -159,6 +159,7 @@ export interface FlagState {
 }
 
 export type GamePhase =
+  | 'MAIN_MENU'
   | 'DRAFT'
   | 'DEPLOYMENT'
   | 'PLAYER_TURN'

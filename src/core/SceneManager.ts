@@ -55,6 +55,8 @@ export class SceneManager {
   private readonly panMoveDir = new THREE.Vector3();
 
   private keyboardPanEnabled = true;
+  private menuOrbitEnabled = false;
+  private menuOrbitAngle = 0.58;
   private animationFrameId: number | null = null;
   private transition: CameraTransition | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -216,6 +218,25 @@ export class SceneManager {
     }
   }
 
+  public setMenuOrbitMode(enabled: boolean): void {
+    if (this.menuOrbitEnabled === enabled) return;
+    this.menuOrbitEnabled = enabled;
+    this.controls.enabled = !enabled;
+    if (enabled) {
+      this.pressedPanKeys.clear();
+      this.transition = null;
+      this.menuOrbitAngle = Math.atan2(
+        this.camera.position.x - this.defaultTarget.x,
+        this.camera.position.z - this.defaultTarget.z,
+      );
+      if (!Number.isFinite(this.menuOrbitAngle)) {
+        this.menuOrbitAngle = 0.58;
+      }
+    } else {
+      this.resetCamera(0.75);
+    }
+  }
+
   private isInputElement(el: Element | null): boolean {
     if (!el || !(el instanceof HTMLElement)) return false;
     return (
@@ -327,10 +348,23 @@ export class SceneManager {
       const delta = Math.min(this.clock.getDelta(), 0.1);
       const elapsed = this.clock.elapsedTime;
 
-      this.updateKeyboardPan(delta);
-      this.updateCameraTransition(delta);
-      this.controls.update();
-      this.clampPanTarget();
+      if (this.menuOrbitEnabled) {
+        this.menuOrbitAngle += delta * 0.14;
+        const radius = 19.2 + Math.sin(elapsed * 0.24) * 1.4;
+        const height = 10.2 + Math.sin(elapsed * 0.18) * 1.1;
+        this.camera.position.set(
+          this.defaultTarget.x + Math.sin(this.menuOrbitAngle) * radius,
+          height,
+          this.defaultTarget.z + Math.cos(this.menuOrbitAngle) * radius,
+        );
+        this.controls.target.set(this.defaultTarget.x, 0.7, this.defaultTarget.z);
+        this.camera.lookAt(this.controls.target);
+      } else {
+        this.updateKeyboardPan(delta);
+        this.updateCameraTransition(delta);
+        this.controls.update();
+        this.clampPanTarget();
+      }
 
       for (const callback of this.updateCallbacks) {
         callback(delta, elapsed);

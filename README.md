@@ -26,8 +26,9 @@ npm run preview
 
 ### Camera 3D (`OrbitControls`)
 - **Click Sinistro + Trascina**: Ruota la camera 360° attorno all'arena.
-- **Click Destro + Trascina**: Pan orizzontale sul piano di gioco.
+- **Click Destro + Trascina**: Pan orizzontale sul piano di gioco (oppure click destro singolo per annullare l'azione in attesa).
 - **Rotellina Mouse**: Zoom in / out.
+- **`W / A / S / D`**: Panning fluido sul piano orizzontale relativo alla camera.
 - **`C`** *(o pulsante Reset Vista)*: Ripristina la camera tattica predefinita con transizione fluida.
 - **`G`** *(o pulsante Griglia)*: Attiva/disattiva la griglia tattica sopra i blocchi 3D.
 
@@ -39,6 +40,8 @@ npm run preview
 - **`3`**: Modalità **Passa Bandiera** (ricevitori alleati in Oro).
 - **`4`**: Modalità **Abilità Attiva** (bersagli in Arancione/Ambra).
 - **`5`**: **Fine Attivazione** dell'unità corrente (oppure **Rialzati** da Knockdown).
+- **`6` / `+`**: Modalità **Scatto (+2 MOV)** consumando l'azione del turno.
+- **`ESC` / Tasto Destro**: Annulla l'azione selezionata riportando l'unità in stato neutro.
 - **`Spazio`**: **Termina Turno** e passa l'iniziativa all'IA.
 
 ---
@@ -47,7 +50,8 @@ npm run preview
 
 La partita si disputa su un'arena **16 × 10** al meglio dei **3 punti** (vince chi raggiunge per primo **2 punti**).
 
-1. **Draft (`1000 Crediti`)**: Recluta da **4 a 6 atleti** dal pool condiviso di 10 professionisti appartenenti alle 6 classi.
+0. **Menu Iniziale (`MAIN_MENU`)**: Sfondo 3D vivo dell'arena con telecamera in orbita automatica, atleti in posa e particelle neon; accesso rapido a **Gioca Partita**, **Codex Atleti & Regole** e **Controlli**.
+1. **Draft (`1000 Crediti`)**: Schermata Master-Detail con lista compatta e filtri per ruolo, **Ispettore 3D Turntable** live (`AthleteTurntablePreview`), barre comparative e Dock Squadra a 6 slot con indicatore di sinergia per reclutare da **4 a 6 atleti**.
 2. **Schieramento (`Deployment`)**: Posiziona i tuoi atleti nella metà campo sinistra (caselle blu).
 3. **Turni Alternati (`IGOUGO`)**: Nel proprio turno ogni squadra attiva tutti i propri atleti non KO; ciascuno dispone di **1 Movimento** + **1 Azione** (*Placcaggio*, *Abilità*, *Passaggio Bandiera* o *Scatto +2 MOV*).
 4. **Bandiera**:

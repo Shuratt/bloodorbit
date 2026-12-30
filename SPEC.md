@@ -23,9 +23,12 @@
 ---
 
 ## 3. Flusso di Partita (Game Loop)
+0. **Menu Principale (`MAIN_MENU`)**:
+   - Stato iniziale all'avvio dell'applicazione: arena 3D viva con atleti in posa, bandiere energetiche attive, particelle fluttuanti e telecamera cinematografica in orbita automatica (`SceneManager.setMenuOrbitMode`).
+   - Overlay cyber-glass con **Gioca Partita**, **Codex Atleti & Regole** (verticalità, 5 Zone Speciali, galleria dei 10 atleti) e **Controlli** (`WASD`, mouse, `1-6`, `G`, `C`, `ESC`, `Spazio`).
 1. **Fase A — Draft (`DRAFT`)**:
    - Budget iniziale: **1000 Crediti** per squadra.
-   - Roster consentito: da **4 a 6 atleti** scelti da un pool condiviso di 6 classi con costi bilanciati.
+   - Roster consentito: da **4 a 6 atleti** scelti da un pool condiviso di 10 atleti unici su 6 classi con layout **Master-Detail** (lista compatta + filtri ruolo, Ispettore 3D live con `AthleteTurntablePreview`, Dock Squadra a 6 slot e barre sinergia).
 2. **Fase B — Deployment (`DEPLOYMENT`)**:
    - Ciascuna squadra posiziona i propri atleti disponibili nella propria metà campo (esclusa l'area immediata del piedistallo bandiera).
 3. **Fase C — Match (`PLAYER_TURN` / `AI_TURN`)**:
@@ -105,6 +108,6 @@ Le 6 classi definiscono ruolo tattico e silhouette 3D, mentre **ciascuno dei 10 
 - `src/core/`: motore 3D (`SceneManager`, `RaycasterManager`, `VfxManager`, gestione camera, luci, loop).
 - `src/board/`: generazione arena 16×10, mesh elevazioni/pilastri, zone speciali, pathfinding 3D (`Feather-Step`, `MirageDecoy`).
 - `src/rules/`: catalogo classi/atleti, calcolo Tackle Zones / Dodge %, risoluzione delle 10 abilità attive/passive e combattimento.
-- `src/state/`: state machine del match (Draft -> Deployment -> IGOUGO -> Round Reset -> Match Over).
+- `src/state/`: state machine del match (`MAIN_MENU` -> Draft -> Deployment -> IGOUGO -> Round Reset -> Match Over).
 - `src/ai/`: valutatore euristico e planner dell'IA per Draft, Deployment e turni CTF su tutti i 10 kit unici.
-- `src/ui/`: HUD reattivo, Draft screen, barra abilità stile Duelyst, scheda atleta stile Blood Bowl e overlay 3D.
+- `src/ui/`: `MainMenuOverlay` con modali Codex/Controlli, `DraftOverlay` Master-Detail con `AthleteTurntablePreview`, `MatchHud` cyber-glass (banner dinamici, scheda atleta segmentata, barra azioni `1-6` con icone SVG e pill annullamento), `uiIcons.ts` e `WorldOverlays`.

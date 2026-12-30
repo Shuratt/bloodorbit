@@ -31,7 +31,7 @@ import {
 } from './rules';
 import { type MatchAnimationEvent, MatchManager } from './state';
 import type { GridCoord, TeamId } from './types/game';
-import { DraftOverlay, MatchHud, WorldOverlays } from './ui';
+import { DraftOverlay, MainMenuOverlay, MatchHud, WorldOverlays } from './ui';
 
 function bootstrap(): () => void {
   const app = document.getElementById('app');
@@ -109,12 +109,84 @@ function bootstrap(): () => void {
     domElement: sceneManager.renderer.domElement,
   });
 
+  const mainMenuOverlay = new MainMenuOverlay(app, manager);
   const draftOverlay = new DraftOverlay(app, manager);
   const worldOverlays = new WorldOverlays(app, manager, sceneManager.camera);
   const matchHud = new MatchHud(app, manager, {
     onToggleGrid: () => arenaView.toggleGrid(),
     onResetCamera: () => sceneManager.resetCamera(),
   });
+
+  // Diorama 3D vivo per la schermata MAIN_MENU (atleti in posa + particelle fluttuanti)
+  const menuDioramaGroup = new THREE.Group();
+  menuDioramaGroup.name = 'main-menu-diorama';
+  sceneManager.scene.add(menuDioramaGroup);
+
+  const menuPosedHandles: UnitVisualHandle[] = [];
+  const menuShowcaseSpecs: Array<{
+    athleteId: string;
+    classId: Parameters<typeof createUnitMesh>[0];
+    team: TeamId;
+    coord: GridCoord;
+    facing: [number, number];
+  }> = [
+    { athleteId: 'striker_kaelen_volt', classId: 'NEON_ELF_STRIKER', team: 'PLAYER', coord: { x: 5, z: 3 }, facing: [1, 0.25] },
+    { athleteId: 'enforcer_krag_piston', classId: 'CYBER_ORC_ENFORCER', team: 'PLAYER', coord: { x: 6, z: 5 }, facing: [1, 0] },
+    { athleteId: 'blitzer_freya_apex', classId: 'VALKYRIE_JET_BLITZER', team: 'PLAYER', coord: { x: 4, z: 7 }, facing: [1, -0.3] },
+    { athleteId: 'warden_bram_anvil', classId: 'CHROME_DWARF_WARDEN', team: 'AI', coord: { x: 10, z: 4 }, facing: [-1, 0.2] },
+    { athleteId: 'enforcer_vexx_bulldozer', classId: 'CYBER_ORC_ENFORCER', team: 'AI', coord: { x: 9, z: 6 }, facing: [-1, 0] },
+    { athleteId: 'qb_mox_trickster', classId: 'SYNTH_GOBLIN_QB', team: 'AI', coord: { x: 11, z: 2 }, facing: [-1, 0.4] },
+  ];
+
+  const initialBoard = manager.getState().board;
+  for (const spec of menuShowcaseSpecs) {
+    const tile = getTile(initialBoard, spec.coord);
+    const elev = tile?.elevation ?? 0;
+    const handle = createUnitMesh(spec.classId, spec.team, {
+      athleteId: spec.athleteId,
+      coord: spec.coord,
+      elevation: elev,
+      showTacticalDecorations: false,
+    });
+    handle.setFacingDirection(spec.facing[0], spec.facing[1]);
+    menuPosedHandles.push(handle);
+    menuDioramaGroup.add(handle.root);
+  }
+
+  // Particelle atmosferiche neon fluttuanti sopra l'arena
+  const particleCount = 180;
+  const particlePositions = new Float32Array(particleCount * 3);
+  const particleColors = new Float32Array(particleCount * 3);
+  const particlePhases = new Float32Array(particleCount);
+  const cyanCol = new THREE.Color(0x00f0ff);
+  const crimsonCol = new THREE.Color(0xff2d55);
+  const violetCol = new THREE.Color(0xb84dff);
+  for (let i = 0; i < particleCount; i++) {
+    const px = (Math.random() - 0.5) * 26;
+    const py = 0.6 + Math.random() * 8.5;
+    const pz = (Math.random() - 0.5) * 18;
+    particlePositions[i * 3] = px;
+    particlePositions[i * 3 + 1] = py;
+    particlePositions[i * 3 + 2] = pz;
+    particlePhases[i] = Math.random() * Math.PI * 2;
+    const pick = i % 3 === 0 ? cyanCol : i % 3 === 1 ? crimsonCol : violetCol;
+    particleColors[i * 3] = pick.r;
+    particleColors[i * 3 + 1] = pick.g;
+    particleColors[i * 3 + 2] = pick.b;
+  }
+  const ambientParticlesGeo = new THREE.BufferGeometry();
+  ambientParticlesGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+  ambientParticlesGeo.setAttribute('color', new THREE.BufferAttribute(particleColors, 3));
+  const ambientParticlesMat = new THREE.PointsMaterial({
+    size: 0.14,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const ambientParticles = new THREE.Points(ambientParticlesGeo, ambientParticlesMat);
+  menuDioramaGroup.add(ambientParticles);
 
   let hoveredCoord: GridCoord | null = null;
   let reachableMap: Map<string, ReachableTileInfo> = new Map();
@@ -159,7 +231,7 @@ function bootstrap(): () => void {
         entitiesGroup.add(visual.root);
       }
 
-      if (state.phase === 'DRAFT') {
+      if (state.phase === 'DRAFT' || state.phase === 'MAIN_MENU') {
         visual.root.visible = false;
         continue;
       }
@@ -229,7 +301,9 @@ function bootstrap(): () => void {
   const syncDecoyVisuals = (): void => {
     const state = manager.getState();
     const activeIds = new Set(
-      state.phase === 'DRAFT' ? [] : state.decoys.map((d) => d.id),
+      state.phase === 'DRAFT' || state.phase === 'MAIN_MENU'
+        ? []
+        : state.decoys.map((d) => d.id),
     );
 
     for (const [id, visual] of decoyVisuals.entries()) {
@@ -240,7 +314,7 @@ function bootstrap(): () => void {
       }
     }
 
-    if (state.phase === 'DRAFT') return;
+    if (state.phase === 'DRAFT' || state.phase === 'MAIN_MENU') return;
     for (const decoy of state.decoys) {
       if (decoy.remainingTurns <= 0) continue;
       let visual = decoyVisuals.get(decoy.id);
@@ -388,9 +462,13 @@ function bootstrap(): () => void {
 
   const handleStateChanged = (): void => {
     const state = manager.getState();
+    const isMenu = state.phase === 'MAIN_MENU';
+    menuDioramaGroup.visible = isMenu;
+    sceneManager.setMenuOrbitMode(isMenu);
     sceneManager.setKeyboardPanEnabled(
-      state.phase !== 'DRAFT' && state.phase !== 'ROUND_END' && state.phase !== 'MATCH_OVER',
+      !isMenu && state.phase !== 'DRAFT' && state.phase !== 'ROUND_END' && state.phase !== 'MATCH_OVER',
     );
+    mainMenuOverlay.render();
     draftOverlay.render();
     matchHud.render();
     syncUnitVisuals();
@@ -398,7 +476,7 @@ function bootstrap(): () => void {
     syncDecoyVisuals();
     syncBoardHighlights();
 
-    if (state.phase === 'DRAFT') {
+    if (state.phase === 'DRAFT' || state.phase === 'MAIN_MENU') {
       aiController.cancel();
       aiTurnRunning = false;
     } else if (state.phase === 'AI_TURN' && !aiTurnRunning) {
@@ -412,7 +490,7 @@ function bootstrap(): () => void {
   const handleAnimationEvent = (ev: MatchAnimationEvent): void => {
     if (ev.type === 'BOARD_CHANGED') {
       const phase = manager.getState().phase;
-      if (phase === 'DRAFT' || phase === 'DEPLOYMENT') {
+      if (phase === 'DRAFT' || phase === 'DEPLOYMENT' || phase === 'MAIN_MENU') {
         pendingAbilityImpacts.clear();
         vfxManager.clear();
       }
@@ -725,7 +803,7 @@ function bootstrap(): () => void {
   });
 
   const unsubHover = raycaster.onHover((hit) => {
-    if (!hit || manager.getState().phase === 'DRAFT') {
+    if (!hit || manager.getState().phase === 'DRAFT' || manager.getState().phase === 'MAIN_MENU') {
       hoveredCoord = null;
       arenaView.setHoveredCoord(null);
       matchHud.setHoveredCoord(null);
@@ -742,7 +820,12 @@ function bootstrap(): () => void {
 
   const unsubClick = raycaster.onClick((hit) => {
     const state = manager.getState();
-    if (state.phase === 'DRAFT' || state.phase === 'ROUND_END' || state.phase === 'MATCH_OVER') {
+    if (
+      state.phase === 'MAIN_MENU' ||
+      state.phase === 'DRAFT' ||
+      state.phase === 'ROUND_END' ||
+      state.phase === 'MATCH_OVER'
+    ) {
       return;
     }
 
@@ -928,6 +1011,18 @@ function bootstrap(): () => void {
     for (const dv of decoyVisuals.values()) {
       dv.update(elapsed);
     }
+    if (menuDioramaGroup.visible) {
+      for (const mh of menuPosedHandles) {
+        mh.update(dt, elapsed);
+      }
+      const posAttr = ambientParticlesGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < particleCount; i++) {
+        const py = posAttr.getY(i) + dt * (0.28 + (i % 5) * 0.05);
+        posAttr.setY(i, py > 9.4 ? 0.5 : py);
+        posAttr.setX(i, posAttr.getX(i) + Math.sin(elapsed * 0.5 + particlePhases[i]!) * dt * 0.14);
+      }
+      posAttr.needsUpdate = true;
+    }
     worldOverlays.update(unitVisuals);
   });
 
@@ -954,8 +1049,14 @@ function bootstrap(): () => void {
     }
     flagVisuals.PLAYER.dispose();
     flagVisuals.AI.dispose();
+    for (const mh of menuPosedHandles) {
+      mh.dispose();
+    }
+    ambientParticlesGeo.dispose();
+    ambientParticlesMat.dispose();
     vfxManager.dispose();
     worldOverlays.dispose();
+    mainMenuOverlay.dispose();
     draftOverlay.dispose();
     matchHud.dispose();
     raycaster.dispose();

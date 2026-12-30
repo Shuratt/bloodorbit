@@ -151,7 +151,7 @@ export class WorldOverlays {
 
   public update(unitVisuals: Map<string, UnitVisualHandle>): void {
     const state = this.manager.getState();
-    const visible = state.phase !== 'DRAFT';
+    const visible = state.phase !== 'DRAFT' && state.phase !== 'MAIN_MENU';
     this.root.style.display = visible ? 'block' : 'none';
     if (!visible) return;
 
@@ -235,7 +235,7 @@ export class WorldOverlays {
 
   private refreshBadgeContent(): void {
     const state = this.manager.getState();
-    if (!this.hoveredCoord || state.phase === 'DRAFT') {
+    if (!this.hoveredCoord || state.phase === 'DRAFT' || state.phase === 'MAIN_MENU') {
       this.badgeEl.style.display = 'none';
       return;
     }

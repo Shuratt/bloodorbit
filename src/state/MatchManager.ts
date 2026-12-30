@@ -207,7 +207,7 @@ export class MatchManager implements AITurnDriver {
   constructor() {
     const board = createArenaBoard();
     this.state = {
-      phase: 'DRAFT',
+      phase: 'MAIN_MENU',
       roundNumber: 1,
       turnNumber: 1,
       activeTeam: 'PLAYER',
@@ -226,6 +226,51 @@ export class MatchManager implements AITurnDriver {
       winner: null,
       actionLog: ['Benvenuto in BloodOrbit! Recluta la tua squadra (4–6 atleti, 1000 Crediti).'],
     };
+  }
+
+  public startDraft(): void {
+    if (this.state.phase === 'MAIN_MENU') {
+      this.state.phase = 'DRAFT';
+      this.emitAnim({ type: 'BOARD_CHANGED' });
+      this.emitState();
+      return;
+    }
+    this.restartMatch();
+  }
+
+  public returnToMainMenu(): void {
+    this.clearAutoEndTimer();
+    const board = createArenaBoard();
+    this.draftedTemplateIds = { PLAYER: [], AI: [] };
+    this.deployedUnitIds.clear();
+    this.unitTurnRuntime.clear();
+    this.temporaryBarriers = [];
+    this.commandMode = 'DEFAULT';
+    this.lastRoundWinner = null;
+
+    this.state = {
+      phase: 'MAIN_MENU',
+      roundNumber: 1,
+      turnNumber: 1,
+      activeTeam: 'PLAYER',
+      scores: { PLAYER: 0, AI: 0 },
+      creditsRemaining: {
+        PLAYER: DRAFT_BUDGET_CREDITS,
+        AI: DRAFT_BUDGET_CREDITS,
+      },
+      boardWidth: BOARD_WIDTH,
+      boardHeight: BOARD_HEIGHT,
+      board,
+      units: [],
+      decoys: [],
+      flags: createInitialFlags(board),
+      selectedUnitId: null,
+      winner: null,
+      actionLog: ['Benvenuto in BloodOrbit! Premi Gioca Partita per iniziare il Draft.'],
+    };
+
+    this.emitAnim({ type: 'BOARD_CHANGED' });
+    this.emitState();
   }
 
   public getState(): Readonly<MatchState> {

@@ -13,16 +13,9 @@ import {
   previewBlock,
 } from '../rules';
 import type { MatchManager, PlayerCommandMode } from '../state';
-import type { FlagState, GridCoord, TeamId, UnitInstance } from '../types/game';
+import type { FlagState, GamePhase, GridCoord, TeamId, UnitInstance } from '../types/game';
 import { AthleteTurntablePreview } from './AthleteTurntablePreview';
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import { escapeHtml, getActionIconSvg, getRoleIconSvg } from './uiIcons';
 
 function phaseLabel(phase: string): string {
   switch (phase) {
@@ -43,10 +36,10 @@ function phaseLabel(phase: string): string {
 
 function classifyLogEntry(entry: string): string {
   const lower = entry.toLowerCase();
-  if (lower.includes('punto') || lower.includes('vittoria') || lower.includes('bandiera')) {
+  if (lower.includes('punto') || lower.includes('vittoria') || lower.includes('bandiera') || lower.includes('capture')) {
     return 'log-entry--flag';
   }
-  if (lower.includes('placc') || lower.includes('spint') || lower.includes('ko') || lower.includes('knockdown')) {
+  if (lower.includes('placc') || lower.includes('spint') || lower.includes('ko') || lower.includes('knockdown') || lower.includes('danno')) {
     return 'log-entry--combat';
   }
   if (lower.includes('schivata') || lower.includes('dodge')) {
@@ -55,15 +48,19 @@ function classifyLogEntry(entry: string): string {
   if (lower.includes('pass') || lower.includes('handoff') || lower.includes('lancio')) {
     return 'log-entry--pass';
   }
+  if (lower.includes('abilità') || lower.includes('blink') || lower.includes('slam') || lower.includes('lance') || lower.includes('swap') || lower.includes('mirage') || lower.includes('tectonic') || lower.includes('grapple') || lower.includes('stomp') || lower.includes('dive')) {
+    return 'log-entry--ability';
+  }
   return '';
 }
 
 /**
- * HUD Tattico Cyber-Arcano stile Duelyst / Blood Bowl:
- * - Top Bar: Best of 3, Turno attivo e stato in tempo reale delle due Bandiere
- * - Basso-Sinistra: Scheda Atleta stile Blood Bowl (ritratto, HP, MOV/FOR/AGI/ARM, stato, tooltip Passiva)
- * - Basso-Centro: Barra Azioni stile Duelyst con scorciatoie 1-5 e tooltip abilità
- * - Destra: Controlli rapidi (G, C, Spazio), selettore squadra, Ispettore Tattico e Log Eventi scorrevole
+ * HUD Tattico Cyber-Glass moderno:
+ * - Top Bar: Best of 3 leggibile, Turno attivo e stato in tempo reale delle Bandiere
+ * - Banner dinamici non invasivi al cambio turno e sui punti segnati
+ * - Basso-Sinistra: Scheda Atleta con emblema vettoriale, anteprima 3D, barra HP segmentata e tooltip Passiva
+ * - Basso-Centro: Barra Azioni Tattica `1-6` con icone SVG, bordo attivo pulsante e pill [ESC / Tasto DX] Annulla Azione
+ * - Destra: Controlli rapidi (incluso Menu Principale), roster rapido, Ispettore Tattico e Log colorato
  */
 export class MatchHud {
   private readonly root: HTMLElement;
@@ -74,6 +71,11 @@ export class MatchHud {
   private hoveredCoord: GridCoord | null = null;
   private readonly portraitHost: HTMLElement;
   private portraitPreview: AthleteTurntablePreview | null = null;
+
+  private lastBannerPhase: GamePhase | null = null;
+  private lastBannerKey = '';
+  private bannerEl: HTMLElement | null = null;
+  private bannerTimer: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -91,6 +93,11 @@ export class MatchHud {
     this.portraitHost = document.createElement('div');
     this.portraitHost.className = 'bb-card__portrait-host';
 
+    this.bannerEl = document.createElement('div');
+    this.bannerEl.className = 'hud-dynamic-banner';
+    this.bannerEl.style.display = 'none';
+    container.appendChild(this.bannerEl);
+
     this.root.addEventListener('click', this.handleClick);
     this.render();
   }
@@ -105,13 +112,64 @@ export class MatchHud {
     this.renderHoverInspectorOnly();
   }
 
+  public showBanner(title: string, subtitle: string, variant: 'player' | 'ai' | 'score'): void {
+    if (!this.bannerEl) return;
+    if (this.bannerTimer !== null) {
+      window.clearTimeout(this.bannerTimer);
+      this.bannerTimer = null;
+    }
+
+    this.bannerEl.className = `hud-dynamic-banner hud-dynamic-banner--${variant} is-showing`;
+    this.bannerEl.innerHTML = `
+      <div class="hud-dynamic-banner__eyebrow">${escapeHtml(subtitle)}</div>
+      <div class="hud-dynamic-banner__title">${escapeHtml(title)}</div>
+    `;
+    this.bannerEl.style.display = 'flex';
+
+    // Reset animazione CSS
+    void this.bannerEl.offsetWidth;
+    this.bannerEl.classList.add('is-animate');
+
+    this.bannerTimer = window.setTimeout(() => {
+      if (this.bannerEl) {
+        this.bannerEl.classList.remove('is-showing', 'is-animate');
+        this.bannerEl.style.display = 'none';
+      }
+      this.bannerTimer = null;
+    }, variant === 'score' ? 2200 : 1450);
+  }
+
   public render(): void {
     const state = this.manager.getState();
-    const visible = state.phase !== 'DRAFT';
+    const visible = state.phase !== 'DRAFT' && state.phase !== 'MAIN_MENU';
     this.root.style.display = visible ? 'block' : 'none';
     if (!visible) {
       this.disposePortraitPreview();
+      this.lastBannerPhase = state.phase;
+      this.lastBannerKey = '';
+      if (this.bannerEl) {
+        this.bannerEl.style.display = 'none';
+      }
       return;
+    }
+
+    // Banner dinamico su cambio turno o punto segnato
+    const bannerKey = `${state.phase}-${state.roundNumber}-${state.turnNumber}-${state.scores.PLAYER}-${state.scores.AI}`;
+    if (bannerKey !== this.lastBannerKey) {
+      if (state.phase === 'PLAYER_TURN' && this.lastBannerPhase !== 'PLAYER_TURN') {
+        this.showBanner('TURNO PLAYER', `ROUND ${state.roundNumber} · TURNO ${state.turnNumber}`, 'player');
+      } else if (state.phase === 'AI_TURN' && this.lastBannerPhase !== 'AI_TURN') {
+        this.showBanner('TURNO IA', `ROUND ${state.roundNumber} · TURNO ${state.turnNumber}`, 'ai');
+      } else if (state.phase === 'ROUND_END' && this.lastBannerPhase !== 'ROUND_END') {
+        const roundWinner = this.manager.getLastRoundWinner() ?? 'PLAYER';
+        this.showBanner(
+          'TOUCHDOWN / CAPTURE!',
+          `PUNTO ${roundWinner === 'PLAYER' ? 'PLAYER' : 'IA'} · ${state.scores.PLAYER} - ${state.scores.AI}`,
+          'score',
+        );
+      }
+      this.lastBannerPhase = state.phase;
+      this.lastBannerKey = bannerKey;
     }
 
     this.portraitHost.remove();
@@ -195,7 +253,7 @@ export class MatchHud {
       const carrier = getUnitById(state.units, flag.carrierUnitId);
       const shortName = carrier ? carrier.name.split(' ')[0] : 'Atleta';
       return {
-        text: `Trasportata da ${shortName}`,
+        text: `Portata: ${shortName}`,
         badgeClass: 'flag-pill--carried',
       };
     }
@@ -229,7 +287,7 @@ export class MatchHud {
         <div class="scoreboard-team scoreboard-team--player">
           <div class="team-flag-status">
             <span class="team-tag">PLAYER</span>
-            <span class="flag-pill ${pFlag.badgeClass}">⚑ ${escapeHtml(pFlag.text)}</span>
+            <span class="flag-pill ${pFlag.badgeClass}">${getActionIconSvg('FLAG', 11)} ${escapeHtml(pFlag.text)}</span>
           </div>
           <div class="score-pips">${renderPips(pScore, 'pip-player')}</div>
           <strong class="team-score">${pScore}</strong>
@@ -245,7 +303,7 @@ export class MatchHud {
           <div class="score-pips">${renderPips(aScore, 'pip-ai')}</div>
           <div class="team-flag-status team-flag-status--right">
             <span class="team-tag">IA</span>
-            <span class="flag-pill ${aFlag.badgeClass}">⚑ ${escapeHtml(aFlag.text)}</span>
+            <span class="flag-pill ${aFlag.badgeClass}">${getActionIconSvg('FLAG', 11)} ${escapeHtml(aFlag.text)}</span>
           </div>
         </div>
       </header>
@@ -263,8 +321,10 @@ export class MatchHud {
         const deployed = this.manager.isUnitDeployed(unit.id);
         const selected = state.selectedUnitId === unit.id;
         const def = getClassDefinition(unit.classId);
+        const accent = `#${def.accentColorHex.toString(16).padStart(6, '0')}`;
         return `
-          <div class="bench-unit ${selected ? 'bench-unit--selected' : ''}" data-select-unit="${unit.id}">
+          <div class="bench-unit ${selected ? 'bench-unit--selected' : ''}" data-select-unit="${unit.id}" style="--unit-accent:${accent}">
+            <div class="bench-unit__icon" style="color:${accent}">${getRoleIconSvg(unit.role, 14)}</div>
             <div class="bench-unit__main">
               <div class="bench-unit__name">${escapeHtml(unit.name)}</div>
               <div class="bench-unit__sub">${escapeHtml(def.displayName)} · MOV ${unit.stats.mov} · FOR ${unit.stats.for} · AGI ${unit.stats.agi}</div>
@@ -331,24 +391,32 @@ export class MatchHud {
       statusBadge = '<span class="core-hud__badge badge--warn">Atterrato</span>';
     } else if (unit.team === state.activeTeam) {
       if (this.manager.isUnitTurnDone(unit)) {
-        statusBadge = '<span class="core-hud__badge">Attivazione Conclusa</span>';
+        statusBadge = '<span class="core-hud__badge">Concluso</span>';
       } else if (unit.hasMoved || unit.hasActed) {
-        statusBadge = '<span class="core-hud__badge badge--warn">1 Azione Rimasta</span>';
+        statusBadge = '<span class="core-hud__badge badge--warn">1 Azione</span>';
       }
     } else {
-      statusBadge = `<span class="core-hud__badge">${unit.team === 'AI' ? 'Avversario' : 'In Attesa'}</span>`;
+      statusBadge = `<span class="core-hud__badge">${unit.team === 'AI' ? 'Nemico' : 'Attesa'}</span>`;
     }
+
+    const segments = Math.min(unit.stats.maxHp, 18);
+    const hpSegmentsHtml = Array.from({ length: segments }, (_, i) => {
+      const filled = i < unit.stats.hp;
+      return `<span class="hp-seg ${filled ? hpCls : 'hp-seg--empty'}"></span>`;
+    }).join('');
 
     const teamBorderCls = unit.team === 'PLAYER' ? 'bb-card--player' : 'bb-card--ai';
 
     return `
       <section class="hud-panel bb-card ${teamBorderCls}" style="--class-accent: ${accent}">
         <div class="bb-card__head">
-          <div class="bb-card__portrait-3d" id="bb-card-portrait-slot" title="Anteprima 3D — trascina per ruotare"></div>
+          <div class="bb-card__portrait-3d" id="bb-card-portrait-slot" title="Anteprima 3D — trascina per ruotare">
+            <span class="bb-card__role-emblem" style="color:${accent};border-color:${accent}88">${getRoleIconSvg(unit.role, 12)}</span>
+          </div>
           <div class="bb-card__identity">
             <div class="bb-card__role-row">
               <span class="bb-card__role">${escapeHtml(unit.roleLabel || def.roleLabel)}</span>
-              ${unit.hasFlag ? '<span class="core-hud__badge badge--special">⚑ Bandiera</span>' : ''}
+              ${unit.hasFlag ? '<span class="core-hud__badge badge--special">⚑ Flag</span>' : ''}
               ${unit.ignoreTackleZones ? '<span class="core-hud__badge badge--ok">Mirage</span>' : ''}
             </div>
             <h3 class="bb-card__name">${escapeHtml(unit.name)}</h3>
@@ -359,11 +427,11 @@ export class MatchHud {
 
         <div class="bb-card__hp-row">
           <div class="bb-card__hp-label">
-            <span>HP</span>
+            <span>INTEGRITÀ HP</span>
             <strong>${unit.stats.hp} / ${unit.stats.maxHp}</strong>
           </div>
-          <div class="bb-hp-bar">
-            <div class="bb-hp-bar__fill ${hpCls}" style="width: ${hpPct}%"></div>
+          <div class="bb-hp-segmented" aria-label="HP ${unit.stats.hp} su ${unit.stats.maxHp}">
+            ${hpSegmentsHtml}
           </div>
         </div>
 
@@ -378,7 +446,7 @@ export class MatchHud {
           <div class="bb-passive-box__title">
             <span class="tag-passive">PASSIVA</span>
             <strong>${escapeHtml(passive.name)}</strong>
-            <span class="bb-passive-box__hint">ⓘ Dettagli</span>
+            <span class="bb-passive-box__hint">ⓘ</span>
           </div>
           <div class="bb-passive-tooltip">
             <strong>${escapeHtml(passive.name)}</strong>
@@ -419,46 +487,34 @@ export class MatchHud {
     const passTargets = canAct && unit.hasFlag ? this.manager.getValidPassTargets(unit.id) : [];
 
     let subcontrolsHtml = '';
-    if (commandMode === 'ABILITY') {
-      if (ability.id === 'tectonic_holo_block') {
-        const tMode = this.manager.getTectonicMode();
-        subcontrolsHtml = `
-          <div class="duelyst-subbar">
-            <span>Tectonic:</span>
-            <button type="button" class="hud-btn ${tMode === 'RAISE' ? 'hud-btn--active' : ''}" data-tectonic="RAISE">Alza +1</button>
-            <button type="button" class="hud-btn ${tMode === 'LOWER' ? 'hud-btn--active' : ''}" data-tectonic="LOWER">Abbassa -1</button>
-            <button type="button" class="hud-btn ${tMode === 'BARRIER' ? 'hud-btn--active' : ''}" data-tectonic="BARRIER">Barriera</button>
-            <button type="button" class="hud-btn" data-cancel-mode="true">Annulla (ESC)</button>
-          </div>
-        `;
-      } else if (ability.targetType === 'SELF') {
-        subcontrolsHtml = `
-          <div class="duelyst-subbar">
-            <span>Clicca sull’atleta evidenziato per attivare <strong>${escapeHtml(ability.name)}</strong> · ESC / Tasto Destro per annullare</span>
-          </div>
-        `;
-      } else {
-        subcontrolsHtml = `
-          <div class="duelyst-subbar">
-            <span>Modalità <strong>${escapeHtml(ability.name)}</strong> · ESC o Tasto Destro per annullare</span>
-          </div>
-        `;
-      }
-    } else if (commandMode === 'SPRINT') {
-      subcontrolsHtml = `
-        <div class="duelyst-subbar">
-          <span>Modalità <strong>Scatto (+2 MOV)</strong> · Seleziona destinazione o premi ESC / Tasto Destro per annullare</span>
-        </div>
-      `;
-    } else if (commandMode !== 'DEFAULT') {
-      const modeNames: Record<Exclude<PlayerCommandMode, 'DEFAULT' | 'ABILITY' | 'SPRINT'>, string> = {
+    if (commandMode !== 'DEFAULT') {
+      const modeNames: Record<Exclude<PlayerCommandMode, 'DEFAULT'>, string> = {
         MOVE: 'Movimento',
         BLOCK: 'Placcaggio',
         PASS: 'Passaggio Bandiera',
+        ABILITY: ability.name,
+        SPRINT: 'Scatto (+2 MOV)',
       };
+
+      const tectonicButtons =
+        commandMode === 'ABILITY' && ability.id === 'tectonic_holo_block'
+          ? `
+            <div class="duelyst-tectonic-modes">
+              <button type="button" class="hud-btn ${this.manager.getTectonicMode() === 'RAISE' ? 'hud-btn--active' : ''}" data-tectonic="RAISE">Alza +1</button>
+              <button type="button" class="hud-btn ${this.manager.getTectonicMode() === 'LOWER' ? 'hud-btn--active' : ''}" data-tectonic="LOWER">Abbassa -1</button>
+              <button type="button" class="hud-btn ${this.manager.getTectonicMode() === 'BARRIER' ? 'hud-btn--active' : ''}" data-tectonic="BARRIER">Barriera</button>
+            </div>
+          `
+          : '';
+
       subcontrolsHtml = `
-        <div class="duelyst-subbar">
-          <span>Modalità <strong>${modeNames[commandMode]}</strong> · ESC / Tasto Destro / Riclick per annullare</span>
+        <div class="cancel-action-pill-row">
+          ${tectonicButtons}
+          <button type="button" class="cancel-action-pill" data-cancel-mode="true" title="Annulla azione in attesa">
+            <span class="cancel-action-pill__mode">${escapeHtml(modeNames[commandMode])}</span>
+            <kbd>ESC / Tasto DX</kbd>
+            <span class="cancel-action-pill__label">Annulla Azione</span>
+          </button>
         </div>
       `;
     }
@@ -472,18 +528,21 @@ export class MatchHud {
         <div class="duelyst-bar">
           <button type="button" class="action-slot ${commandMode === 'MOVE' ? 'action-slot--active' : ''}" data-cmd-mode="MOVE" ${canMove ? '' : 'disabled'}>
             <span class="action-slot__key">1</span>
+            <span class="action-slot__icon">${getActionIconSvg('MOVE', 16)}</span>
             <span class="action-slot__label">Muovi</span>
             <span class="action-slot__meta">${availMov} MOV</span>
           </button>
 
           <button type="button" class="action-slot ${commandMode === 'BLOCK' ? 'action-slot--active' : ''}" data-cmd-mode="BLOCK" ${canAct && blockTargets.length > 0 ? '' : 'disabled'}>
             <span class="action-slot__key">2</span>
+            <span class="action-slot__icon">${getActionIconSvg('BLOCK', 16)}</span>
             <span class="action-slot__label">Placca</span>
             <span class="action-slot__meta">${blockTargets.length} bers.</span>
           </button>
 
           <button type="button" class="action-slot ${commandMode === 'PASS' ? 'action-slot--active' : ''}" data-cmd-mode="PASS" ${canAct && unit.hasFlag && passTargets.length > 0 ? '' : 'disabled'}>
             <span class="action-slot__key">3</span>
+            <span class="action-slot__icon">${getActionIconSvg('PASS', 16)}</span>
             <span class="action-slot__label">Passa</span>
             <span class="action-slot__meta">${unit.hasFlag ? `${passTargets.length} ric.` : 'No Flag'}</span>
           </button>
@@ -491,6 +550,7 @@ export class MatchHud {
           <div class="action-slot-tooltip-wrap">
             <button type="button" class="action-slot ${commandMode === 'ABILITY' ? 'action-slot--active' : ''}" data-cmd-mode="ABILITY" ${canAct && cd === 0 && abilityTargets.length > 0 ? '' : 'disabled'}>
               <span class="action-slot__key">4</span>
+              <span class="action-slot__icon">${getActionIconSvg('ABILITY', 16)}</span>
               <span class="action-slot__label">${escapeHtml(ability.name)}</span>
               <span class="action-slot__meta">${cd > 0 ? `<span class="cd-badge">CD ${cd}</span>` : `${abilityTargets.length} bers.`}</span>
             </button>
@@ -507,11 +567,13 @@ export class MatchHud {
             showStandup
               ? `<button type="button" class="action-slot action-slot--warn" data-unit-action="standup">
                    <span class="action-slot__key">5</span>
+                   <span class="action-slot__icon">${getActionIconSvg('STANDUP', 16)}</span>
                    <span class="action-slot__label">Rialzati</span>
                    <span class="action-slot__meta">-2 MOV</span>
                  </button>`
               : `<button type="button" class="action-slot" data-unit-action="finish" ${doneDisabled ? 'disabled' : ''}>
                    <span class="action-slot__key">5</span>
+                   <span class="action-slot__icon">${getActionIconSvg('FINISH', 16)}</span>
                    <span class="action-slot__label">Fine Attiv.</span>
                    <span class="action-slot__meta">Chiudi</span>
                  </button>`
@@ -519,6 +581,7 @@ export class MatchHud {
 
           <button type="button" class="action-slot action-slot--sprint ${commandMode === 'SPRINT' ? 'action-slot--active' : ''}" data-cmd-mode="SPRINT" ${canAct ? '' : 'disabled'} title="Usa l'azione per ottenere +2 MOV extra">
             <span class="action-slot__key">6</span>
+            <span class="action-slot__icon">${getActionIconSvg('SPRINT', 16)}</span>
             <span class="action-slot__label">Scatto</span>
             <span class="action-slot__meta">${canAct ? `${sprintMov} MOV` : '+2 MOV'}</span>
           </button>
@@ -579,6 +642,7 @@ export class MatchHud {
           <button type="button" class="hud-btn ${this.gridVisible ? 'hud-btn--active' : ''}" data-hud-util="grid">Griglia (G)</button>
           <button type="button" class="hud-btn" data-hud-util="camera">Reset Vista (C)</button>
           <button type="button" class="hud-btn hud-btn--primary" data-turn-action="end-turn" ${isPlayerTurn ? '' : 'disabled'}>Termina Turno (Spazio)</button>
+          <button type="button" class="hud-btn" data-hud-util="menu">${getActionIconSvg('HOME', 12)} Menu</button>
           <button type="button" class="hud-btn hud-btn--danger" data-hud-util="restart">Nuova Partita</button>
         </div>
       </section>
@@ -695,7 +759,10 @@ export class MatchHud {
             <h2>Punto ${winner === 'PLAYER' ? 'PLAYER' : 'IA'}!</h2>
             <p class="phase-modal__score">Punteggio: <strong>PLAYER ${state.scores.PLAYER} — ${state.scores.AI} IA</strong> (al meglio dei 3 punti)</p>
             <p class="phase-modal__desc">HP, cooldown, unità KO e bandiere saranno ripristinati per il round successivo.</p>
-            <button type="button" class="hud-btn hud-btn--primary" data-modal-action="next-round">Prepara Round ${state.roundNumber + 1} →</button>
+            <div class="phase-modal__actions">
+              <button type="button" class="hud-btn hud-btn--primary" data-modal-action="next-round">Prepara Round ${state.roundNumber + 1} →</button>
+              <button type="button" class="hud-btn" data-modal-action="main-menu">Menu Principale</button>
+            </div>
           </div>
         </div>
       `;
@@ -714,7 +781,10 @@ export class MatchHud {
                 ? 'La tua squadra ha dominato la cyber-arena conquistando 2 punti!'
                 : 'L’IA ha raggiunto per prima 2 punti. Riorganizza il Draft per la rivincita!'
             }</p>
-            <button type="button" class="hud-btn hud-btn--primary" data-modal-action="new-match">Nuova Partita (Draft)</button>
+            <div class="phase-modal__actions">
+              <button type="button" class="hud-btn hud-btn--primary" data-modal-action="new-match">Nuova Partita (Draft)</button>
+              <button type="button" class="hud-btn" data-modal-action="main-menu">Menu Principale</button>
+            </div>
           </div>
         </div>
       `;
@@ -738,6 +808,10 @@ export class MatchHud {
     }
     if (util === 'restart') {
       this.manager.restartMatch();
+      return;
+    }
+    if (util === 'menu') {
+      this.manager.returnToMainMenu();
       return;
     }
 
@@ -805,10 +879,17 @@ export class MatchHud {
       this.manager.proceedToNextRound();
     } else if (modalAction === 'new-match') {
       this.manager.restartMatch();
+    } else if (modalAction === 'main-menu') {
+      this.manager.returnToMainMenu();
     }
   };
 
   public dispose(): void {
+    if (this.bannerTimer !== null) {
+      window.clearTimeout(this.bannerTimer);
+      this.bannerTimer = null;
+    }
+    this.bannerEl?.remove();
     this.disposePortraitPreview();
     this.root.removeEventListener('click', this.handleClick);
     this.root.remove();
