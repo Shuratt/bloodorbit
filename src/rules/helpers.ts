@@ -1,5 +1,6 @@
-import { coordKey, getTile } from '../board';
-import { getUnitActiveAbility, getUnitPassive } from '../entities';
+import { getTile } from '../board/mapGenerator';
+import { coordKey } from '../board/specialZoneLogic';
+import { getUnitActiveAbility, getUnitPassive } from '../entities/rosterPool';
 import type {
   FlagState,
   GridCoord,
@@ -113,6 +114,33 @@ export function sameCoord(a: GridCoord, b: GridCoord): boolean {
 
 export function areAdjacent(a: GridCoord, b: GridCoord): boolean {
   return chebyshevDistance(a, b) === 1;
+}
+
+export function isStraightLine(from: GridCoord, to: GridCoord): boolean {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  return dx === 0 || dz === 0 || Math.abs(dx) === Math.abs(dz);
+}
+
+export function hasClearStraightPath(
+  board: TileData[][],
+  units: ReadonlyArray<UnitInstance>,
+  from: GridCoord,
+  to: GridCoord,
+  decoys: ReadonlyArray<MirageDecoy> = [],
+): boolean {
+  const dx = Math.sign(to.x - from.x);
+  const dz = Math.sign(to.z - from.z);
+  const steps = chebyshevDistance(from, to);
+
+  for (let i = 1; i < steps; i++) {
+    const mid: GridCoord = { x: from.x + dx * i, z: from.z + dz * i };
+    const tile = getTile(board, mid);
+    if (!tile || tile.hasPillar) return false;
+    if (getUnitAt(units, mid)) return false;
+    if (getDecoyAt(decoys, mid)) return false;
+  }
+  return true;
 }
 
 export function getUnitById(

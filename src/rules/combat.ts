@@ -1,10 +1,15 @@
-import {
-  SPECIAL_ZONE_SPECS,
-  getDeployableTiles,
-  getFallImpactDamage,
-  getTile,
-} from '../board';
-import type { FlagState, GridCoord, MirageDecoy, TeamId, TileData, UnitInstance } from '../types/game';
+import { getFallImpactDamage } from '../board/constants';
+import { getDeployableTiles, getTile } from '../board/mapGenerator';
+import { SPECIAL_ZONE_SPECS } from '../board/specialZoneLogic';
+import type {
+  ElevationLevel,
+  FlagState,
+  GridCoord,
+  MirageDecoy,
+  TeamId,
+  TileData,
+  UnitInstance,
+} from '../types/game';
 import {
   dropCarriedFlag,
   resolveTileFlagInteraction,
@@ -34,6 +39,37 @@ export interface DamageResult {
   triggeredKO: boolean;
   droppedFlag: boolean;
   logMessages: string[];
+}
+
+export interface PushOptions {
+  stepsCount?: number;
+  attackerEffectiveFor?: number;
+  ignoreHeavyChassis?: boolean;
+  decoys?: ReadonlyArray<MirageDecoy>;
+  flags?: Record<TeamId, FlagState>;
+}
+
+export interface PushPreviewStep {
+  from: GridCoord;
+  to: GridCoord;
+  blockedByObstacle: boolean;
+  crushDamage: number;
+  fallDistance: number;
+  fallDamage: number;
+  plasmaDamage: number;
+  causedFallKnockdown: boolean;
+}
+
+export interface PushPreview {
+  pushBlocked: boolean;
+  stepsCompleted: number;
+  finalCoord: GridCoord;
+  finalElevation: ElevationLevel;
+  crushDamage: number;
+  fallDamage: number;
+  plasmaDamage: number;
+  causedFallKnockdown: boolean;
+  steps: PushPreviewStep[];
 }
 
 export interface PushStepOutcome {
@@ -277,8 +313,176 @@ function getPushCandidates(
 }
 
 /**
+ * Verifica canonica della passiva Heavy Chassis:
+ * un'unità con `heavy_chassis` è immune alle spinte/trascinamenti provenienti
+ * da un'unità con `FOR` effettiva inferiore.
+ */
+export function isBlockedByHeavyChassis(
+  defender: UnitInstance,
+  attackerEffectiveFor: number | undefined,
+  flags?: Record<TeamId, FlagState>,
+  ignoreHeavyChassis = false,
+): boolean {
+  if (ignoreHeavyChassis || attackerEffectiveFor === undefined) {
+    return false;
+  }
+  return (
+    hasPassive(defender, 'heavy_chassis') &&
+    attackerEffectiveFor < getEffectiveFor(defender, flags)
+  );
+}
+
+/**
+ * Calcola in modo puro (senza mutare board, unità o bandiere) la traiettoria
+ * e i danni attesi di una spinta di `stepsCount` caselle.
+ */
+export function previewPush(
+  board: TileData[][],
+  units: ReadonlyArray<UnitInstance>,
+  sourceCoord: GridCoord,
+  defender: UnitInstance,
+  options: PushOptions = {},
+): PushPreview {
+  const stepsCount = Math.max(1, options.stepsCount ?? 1);
+  const decoys = options.decoys ?? [];
+
+  if (!isUnitOnField(defender)) {
+    return {
+      pushBlocked: false,
+      stepsCompleted: 0,
+      finalCoord: { ...defender.position },
+      finalElevation: defender.elevation,
+      crushDamage: 0,
+      fallDamage: 0,
+      plasmaDamage: 0,
+      causedFallKnockdown: false,
+      steps: [],
+    };
+  }
+
+  if (
+    isBlockedByHeavyChassis(
+      defender,
+      options.attackerEffectiveFor,
+      options.flags,
+      options.ignoreHeavyChassis,
+    )
+  ) {
+    return {
+      pushBlocked: true,
+      stepsCompleted: 0,
+      finalCoord: { ...defender.position },
+      finalElevation: defender.elevation,
+      crushDamage: 0,
+      fallDamage: 0,
+      plasmaDamage: 0,
+      causedFallKnockdown: false,
+      steps: [],
+    };
+  }
+
+  const dx = Math.sign(defender.position.x - sourceCoord.x);
+  const dz = Math.sign(defender.position.z - sourceCoord.z);
+  let curPos = { ...defender.position };
+  let curElev: ElevationLevel = defender.elevation;
+  let simulatedHp = defender.stats.hp;
+  let stepsCompleted = 0;
+  let crushDamage = 0;
+  let fallDamage = 0;
+  let plasmaDamage = 0;
+  let causedFallKnockdown = false;
+  const steps: PushPreviewStep[] = [];
+
+  for (let i = 0; i < stepsCount; i++) {
+    if (simulatedHp <= 0) break;
+
+    const curTile = getTile(board, curPos);
+    if (!curTile) break;
+
+    const candidates = getPushCandidates(curPos, dx, dz);
+    let chosenTile: TileData | null = null;
+
+    for (const candidate of candidates) {
+      const tile = getTile(board, candidate);
+      if (!tile || tile.hasPillar) continue;
+      const occupant = getUnitAt(units, candidate);
+      if (occupant && occupant.id !== defender.id) continue;
+      if (getDecoyAt(decoys, candidate)) continue;
+      // Non si può spingere verso l'alto su un muro/dislivello >= +2
+      if (tile.elevation - curTile.elevation > 1) continue;
+      chosenTile = tile;
+      break;
+    }
+
+    if (!chosenTile) {
+      crushDamage += 1;
+      simulatedHp = Math.max(0, simulatedHp - 1);
+      steps.push({
+        from: { ...curPos },
+        to: { ...curPos },
+        blockedByObstacle: true,
+        crushDamage: 1,
+        fallDistance: 0,
+        fallDamage: 0,
+        plasmaDamage: 0,
+        causedFallKnockdown: false,
+      });
+      break;
+    }
+
+    const from = { ...curPos };
+    const dropLevels = curTile.elevation - chosenTile.elevation;
+    curPos = { ...chosenTile.coord };
+    curElev = chosenTile.elevation;
+    stepsCompleted += 1;
+
+    let stepFallDamage = 0;
+    let stepFallKnockdown = false;
+    if (dropLevels >= 2) {
+      stepFallDamage = getFallImpactDamage(dropLevels);
+      fallDamage += stepFallDamage;
+      simulatedHp = Math.max(0, simulatedHp - stepFallDamage);
+      if (simulatedHp > 0) {
+        stepFallKnockdown = true;
+        causedFallKnockdown = true;
+      }
+    }
+
+    let stepPlasmaDamage = 0;
+    if (simulatedHp > 0 && chosenTile.specialZone === 'PLASMA_HAZARD') {
+      stepPlasmaDamage = SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3;
+      plasmaDamage += stepPlasmaDamage;
+      simulatedHp = Math.max(0, simulatedHp - stepPlasmaDamage);
+    }
+
+    steps.push({
+      from,
+      to: { ...curPos },
+      blockedByObstacle: false,
+      crushDamage: 0,
+      fallDistance: dropLevels >= 2 ? dropLevels : 0,
+      fallDamage: stepFallDamage,
+      plasmaDamage: stepPlasmaDamage,
+      causedFallKnockdown: stepFallKnockdown,
+    });
+  }
+
+  return {
+    pushBlocked: false,
+    stepsCompleted,
+    finalCoord: curPos,
+    finalElevation: curElev,
+    crushDamage,
+    fallDamage,
+    plasmaDamage,
+    causedFallKnockdown,
+    steps,
+  };
+}
+
+/**
  * Spinge `defender` lontano da `sourceCoord` per `stepsCount` caselle (default 1),
- * gestendo Heavy Chassis, collisioni su muri/pilastri, cadute >= 2 livelli e Plasma Hazard.
+ * riusando `previewPush()` e applicando Heavy Chassis, collisioni, cadute e Plasma Hazard.
  */
 export function pushUnit(
   board: TileData[][],
@@ -286,16 +490,9 @@ export function pushUnit(
   flags: Record<TeamId, FlagState>,
   defender: UnitInstance,
   sourceCoord: GridCoord,
-  options: {
-    stepsCount?: number;
-    attackerEffectiveFor?: number;
-    ignoreHeavyChassis?: boolean;
-    decoys?: ReadonlyArray<MirageDecoy>;
-  } = {},
+  options: Omit<PushOptions, 'flags'> = {},
 ): PushResult {
   const logs: string[] = [];
-  const stepsCount = Math.max(1, options.stepsCount ?? 1);
-  const decoys = options.decoys ?? [];
 
   if (!isUnitOnField(defender)) {
     return {
@@ -312,13 +509,12 @@ export function pushUnit(
     };
   }
 
-  // Passiva Heavy Chassis (Krag): immune a spinte da unità con FOR inferiore
-  if (
-    !options.ignoreHeavyChassis &&
-    hasPassive(defender, 'heavy_chassis') &&
-    options.attackerEffectiveFor !== undefined &&
-    options.attackerEffectiveFor < getEffectiveFor(defender, flags)
-  ) {
+  const preview = previewPush(board, units, sourceCoord, defender, {
+    ...options,
+    flags,
+  });
+
+  if (preview.pushBlocked) {
     logs.push(
       `${defender.name} resiste alla spinta grazie a Heavy Chassis (FOR ${options.attackerEffectiveFor} < ${getEffectiveFor(defender, flags)}).`,
     );
@@ -336,8 +532,6 @@ export function pushUnit(
     };
   }
 
-  const dx = Math.sign(defender.position.x - sourceCoord.x);
-  const dz = Math.sign(defender.position.z - sourceCoord.z);
   const stepOutcomes: PushStepOutcome[] = [];
   let totalHazardDamage = 0;
   let knockedDown = defender.isKnockedDown;
@@ -345,38 +539,25 @@ export function pushUnit(
   let droppedFlag = false;
   let stepsCompleted = 0;
 
-  for (let i = 0; i < stepsCount; i++) {
+  for (const plannedStep of preview.steps) {
     if (!isUnitOnField(defender)) break;
 
-    const curCoord = { ...defender.position };
-    const curTile = getTile(board, curCoord);
-    if (!curTile) break;
-
-    const candidates = getPushCandidates(curCoord, dx, dz);
-    let chosenTile: TileData | null = null;
-
-    for (const candidate of candidates) {
-      const tile = getTile(board, candidate);
-      if (!tile || tile.hasPillar) continue;
-      if (getUnitAt(units, candidate)) continue;
-      if (getDecoyAt(decoys, candidate)) continue;
-      // Non si può spingere verso l'alto su un muro/dislivello >= +2
-      if (tile.elevation - curTile.elevation > 1) continue;
-      chosenTile = tile;
-      break;
-    }
-
-    if (!chosenTile) {
+    if (plannedStep.blockedByObstacle) {
       // Impatto contro bordo, pilastro o altra unità -> +1 danno da schiacciamento
-      const crushDmgResult = applyDamageToUnit(defender, 1, flags, 'impatto ostacolo');
+      const crushDmgResult = applyDamageToUnit(
+        defender,
+        plannedStep.crushDamage,
+        flags,
+        'impatto ostacolo',
+      );
       totalHazardDamage += crushDmgResult.damageDealt;
       if (crushDmgResult.triggeredKO) triggeredKO = true;
       if (crushDmgResult.droppedFlag) droppedFlag = true;
       logs.push(...crushDmgResult.logMessages);
 
       stepOutcomes.push({
-        from: curCoord,
-        to: curCoord,
+        from: { ...plannedStep.from },
+        to: { ...plannedStep.to },
         blockedByObstacle: true,
         crushDamage: crushDmgResult.damageDealt,
         fallDistance: 0,
@@ -387,18 +568,21 @@ export function pushUnit(
       break;
     }
 
-    // Spostamento effettivo sulla casella di spinta
-    defender.position = { ...chosenTile.coord };
+    defender.position = { ...plannedStep.to };
     syncUnitElevationFromBoard(board, defender);
     syncCarriedFlagPosition(defender, flags);
     stepsCompleted += 1;
 
-    const dropLevels = curTile.elevation - chosenTile.elevation;
     let fallDamage = 0;
     let knockedDownByFall = false;
-    if (dropLevels >= 2) {
-      fallDamage = getFallImpactDamage(dropLevels);
-      const fallRes = applyDamageToUnit(defender, fallDamage, flags, `caduta -${dropLevels}`);
+    if (plannedStep.fallDamage > 0) {
+      const fallRes = applyDamageToUnit(
+        defender,
+        plannedStep.fallDamage,
+        flags,
+        `caduta -${plannedStep.fallDistance}`,
+      );
+      fallDamage = fallRes.damageDealt;
       totalHazardDamage += fallRes.damageDealt;
       if (fallRes.triggeredKO) triggeredKO = true;
       if (fallRes.droppedFlag) droppedFlag = true;
@@ -414,9 +598,14 @@ export function pushUnit(
     }
 
     let plasmaDamage = 0;
-    if (isUnitOnField(defender) && chosenTile.specialZone === 'PLASMA_HAZARD') {
-      plasmaDamage = SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3;
-      const plasmaRes = applyDamageToUnit(defender, plasmaDamage, flags, 'Plasma Hazard');
+    if (isUnitOnField(defender) && plannedStep.plasmaDamage > 0) {
+      const plasmaRes = applyDamageToUnit(
+        defender,
+        plannedStep.plasmaDamage,
+        flags,
+        'Plasma Hazard',
+      );
+      plasmaDamage = plasmaRes.damageDealt;
       totalHazardDamage += plasmaRes.damageDealt;
       if (plasmaRes.triggeredKO) triggeredKO = true;
       if (plasmaRes.droppedFlag) droppedFlag = true;
@@ -424,11 +613,11 @@ export function pushUnit(
     }
 
     stepOutcomes.push({
-      from: curCoord,
-      to: { ...chosenTile.coord },
+      from: { ...plannedStep.from },
+      to: { ...plannedStep.to },
       blockedByObstacle: false,
       crushDamage: 0,
-      fallDistance: dropLevels >= 2 ? dropLevels : 0,
+      fallDistance: plannedStep.fallDistance,
       fallDamage,
       plasmaDamage,
       knockedDownByFall,
@@ -603,8 +792,11 @@ export function previewBlock(
     knockdownChancePercent = Math.max(10, 25 + forDelta * 10);
   }
 
-  const heavyChassisBlocksPush =
-    hasPassive(defender, 'heavy_chassis') && attackerEffectiveFor < defenderBaseFor;
+  const heavyChassisBlocksPush = isBlockedByHeavyChassis(
+    defender,
+    attackerBaseFor,
+    flags,
+  );
 
   if (heavyChassisBlocksPush) {
     pushChancePercent = 0;
@@ -666,6 +858,7 @@ export function resolveBlock(
   }
 
   const attackerOrigin = { ...attacker.position };
+  const attackerBaseFor = getEffectiveFor(attacker, flags);
   const damageResult = applyDamageToUnit(
     defender,
     preview.expectedDamage,
@@ -697,7 +890,7 @@ export function resolveBlock(
     if (shouldPush || preview.heavyChassisBlocksPush) {
       pushResult = pushUnit(board, units, flags, defender, attackerOrigin, {
         stepsCount: 1,
-        attackerEffectiveFor: preview.attackerEffectiveFor,
+        attackerEffectiveFor: attackerBaseFor,
         decoys: options.decoys,
       });
       logs.push(...pushResult.logMessages);

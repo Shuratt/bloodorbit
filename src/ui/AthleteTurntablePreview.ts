@@ -47,6 +47,9 @@ interface StudioPoolState {
   elapsed: number;
   currentWidth: number;
   currentHeight: number;
+  contextLost: boolean;
+  handleContextLost: (event: Event) => void;
+  handleContextRestored: () => void;
 }
 
 let studioPool: StudioPoolState | null = null;
@@ -108,7 +111,7 @@ function ensureStudioPool(): StudioPoolState {
 
   composer.addPass(new OutputPass());
 
-  studioPool = {
+  const pool: StudioPoolState = {
     renderer,
     envTarget,
     composerTarget,
@@ -124,16 +127,40 @@ function ensureStudioPool(): StudioPoolState {
     elapsed: 0,
     currentWidth: initW,
     currentHeight: initH,
+    contextLost: false,
+    handleContextLost: (event: Event) => {
+      event.preventDefault();
+      pool.contextLost = true;
+      if (pool.rafId !== null) {
+        window.cancelAnimationFrame(pool.rafId);
+        pool.rafId = null;
+      }
+    },
+    handleContextRestored: () => {
+      if (!studioPool) return;
+      pool.contextLost = false;
+      pool.renderer.setPixelRatio(1);
+      pool.renderer.setSize(pool.currentWidth, pool.currentHeight, false);
+      pool.composer.setPixelRatio(1);
+      pool.composer.setSize(pool.currentWidth, pool.currentHeight);
+      pool.bloomPass.resolution.set(pool.currentWidth, pool.currentHeight);
+      if (pool.entries.size > 0) {
+        startStudioLoop(pool);
+      }
+    },
   };
+  renderer.domElement.addEventListener('webglcontextlost', pool.handleContextLost);
+  renderer.domElement.addEventListener('webglcontextrestored', pool.handleContextRestored);
+  studioPool = pool;
   return studioPool;
 }
 
 function startStudioLoop(pool: StudioPoolState): void {
-  if (pool.rafId !== null) return;
+  if (pool.rafId !== null || pool.contextLost) return;
   pool.lastTimestamp = performance.now();
 
   const tick = (now: number) => {
-    if (!studioPool || pool.entries.size === 0) {
+    if (!studioPool || pool.contextLost || pool.entries.size === 0) {
       pool.rafId = null;
       return;
     }
@@ -159,6 +186,14 @@ function releaseStudioPoolIfEmpty(): void {
     window.cancelAnimationFrame(studioPool.rafId);
     studioPool.rafId = null;
   }
+  studioPool.renderer.domElement.removeEventListener(
+    'webglcontextlost',
+    studioPool.handleContextLost,
+  );
+  studioPool.renderer.domElement.removeEventListener(
+    'webglcontextrestored',
+    studioPool.handleContextRestored,
+  );
   studioPool.bloomPass.dispose();
   studioPool.smaaPass?.dispose();
   studioPool.composer.dispose();

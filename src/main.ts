@@ -45,7 +45,37 @@ function bootstrap(): () => void {
   const unitVisuals = new Map<string, UnitVisualHandle>();
   const decoyVisuals = new Map<string, DecoyVisualHandle>();
   const animatingUnitIds = new Set<string>();
+  const unitAnimCounts = new Map<string, number>();
   const pendingAbilityImpacts = new Map<string, Array<() => void>>();
+  const pendingTimers = new Set<number>();
+  let idleCheckRafId: number | null = null;
+  let aiRunSeq = 0;
+
+  const clearPendingTimers = (): void => {
+    for (const tid of pendingTimers) {
+      window.clearTimeout(tid);
+    }
+    pendingTimers.clear();
+  };
+
+  const beginUnitAnim = (unitId: string): (() => void) => {
+    unitAnimCounts.set(unitId, (unitAnimCounts.get(unitId) ?? 0) + 1);
+    animatingUnitIds.add(unitId);
+    let finished = false;
+    return () => {
+      if (finished) return;
+      finished = true;
+      const next = (unitAnimCounts.get(unitId) ?? 1) - 1;
+      if (next <= 0) {
+        unitAnimCounts.delete(unitId);
+        animatingUnitIds.delete(unitId);
+        syncUnitVisuals();
+        syncFlagVisuals();
+      } else {
+        unitAnimCounts.set(unitId, next);
+      }
+    };
+  };
 
   const vfxManager = new VFXManager({
     overlayContainer: app,
@@ -58,6 +88,7 @@ function bootstrap(): () => void {
     return new Promise((resolve) => {
       const startedAt = performance.now();
       const check = () => {
+        idleCheckRafId = null;
         const phase = manager.getState().phase;
         if (
           (animatingUnitIds.size === 0 && !vfxManager.hasActiveBlockingEffects()) ||
@@ -67,9 +98,9 @@ function bootstrap(): () => void {
           resolve();
           return;
         }
-        window.requestAnimationFrame(check);
+        idleCheckRafId = window.requestAnimationFrame(check);
       };
-      window.requestAnimationFrame(check);
+      idleCheckRafId = window.requestAnimationFrame(check);
     });
   };
 
@@ -215,6 +246,7 @@ function bootstrap(): () => void {
         entitiesGroup.remove(visual.root);
         visual.dispose();
         unitVisuals.delete(id);
+        unitAnimCounts.delete(id);
         animatingUnitIds.delete(id);
       }
     }
@@ -481,12 +513,16 @@ function bootstrap(): () => void {
     syncBoardHighlights();
 
     if (state.phase === 'DRAFT' || state.phase === 'MAIN_MENU') {
+      aiRunSeq += 1;
       aiController.cancel();
       aiTurnRunning = false;
     } else if (state.phase === 'AI_TURN' && !aiTurnRunning) {
       aiTurnRunning = true;
+      const runId = ++aiRunSeq;
       void aiController.executeTurn(manager).finally(() => {
-        aiTurnRunning = false;
+        if (aiRunSeq === runId) {
+          aiTurnRunning = false;
+        }
       });
     }
   };
@@ -495,6 +531,7 @@ function bootstrap(): () => void {
     if (ev.type === 'BOARD_CHANGED') {
       const phase = manager.getState().phase;
       if (phase === 'DRAFT' || phase === 'DEPLOYMENT' || phase === 'MAIN_MENU') {
+        clearPendingTimers();
         pendingAbilityImpacts.clear();
         vfxManager.clear();
       }
@@ -502,6 +539,21 @@ function bootstrap(): () => void {
       syncUnitVisuals();
       syncFlagVisuals();
       syncBoardHighlights();
+      return;
+    }
+
+    if (ev.type === 'ARCANE_NODE_TRIGGERED') {
+      const world = gridToWorld(ev.coord, ev.elev, 0);
+      vfxManager.playZoneTrigger(world, 0x38f9d7);
+      const parts: string[] = [];
+      if (ev.hpRestored > 0) parts.push(`+${ev.hpRestored} HP`);
+      if (ev.cooldownReduced > 0) parts.push(`-${ev.cooldownReduced} CD`);
+      if (parts.length > 0) {
+        vfxManager.spawnFloatingText(world, parts.join(' / '), {
+          variant: 'heal',
+          offsetY: 1.72,
+        });
+      }
       return;
     }
 
@@ -561,26 +613,16 @@ function bootstrap(): () => void {
         vfxManager.spawnFloatingText(lastWorld, 'KO!', { variant: 'ko', offsetY: 2.02, scale: 1.2 });
       }
 
-      animatingUnitIds.add(ev.unitId);
-      visual.playMovePath(ev.from, ev.fromElev, ev.steps, () => {
-        animatingUnitIds.delete(ev.unitId);
-        syncUnitVisuals();
-        syncFlagVisuals();
-      });
+      visual.playMovePath(ev.from, ev.fromElev, ev.steps, beginUnitAnim(ev.unitId));
       return;
     }
 
     if (ev.type === 'UNIT_LEAPED') {
       const visual = unitVisuals.get(ev.unitId);
       if (!visual) return;
-      animatingUnitIds.add(ev.unitId);
       const fromWorld = gridToWorld(ev.from, ev.fromElev, 0);
       const toWorld = gridToWorld(ev.to, ev.toElev, 0);
-      visual.playLeapTo(fromWorld, toWorld, 0.9, 0.3, () => {
-        animatingUnitIds.delete(ev.unitId);
-        syncUnitVisuals();
-        syncFlagVisuals();
-      });
+      visual.playLeapTo(fromWorld, toWorld, 0.9, 0.3, beginUnitAnim(ev.unitId));
       return;
     }
 
@@ -595,7 +637,9 @@ function bootstrap(): () => void {
         ? gridToWorld(ev.pushedTo, ev.pushedToElev ?? ev.toElev, 0)
         : undefined;
       const casterVis = unitVisuals.get(ev.casterId);
-      casterVis?.playAbilityCast(toWorld);
+      if (casterVis) {
+        casterVis.playAbilityCast(toWorld, beginUnitAnim(ev.casterId));
+      }
 
       const impactQueue: Array<() => void> = [];
       const hasDelayedImpact =
@@ -671,7 +715,11 @@ function bootstrap(): () => void {
       };
 
       if (ev.isMagCannon) {
-        window.setTimeout(showOutcomeText, 380);
+        const tid = window.setTimeout(() => {
+          pendingTimers.delete(tid);
+          showOutcomeText();
+        }, 380);
+        pendingTimers.add(tid);
       } else {
         void vfxManager.playFlagPass({
           from: fromWorld,
@@ -749,13 +797,12 @@ function bootstrap(): () => void {
         }
 
         if (targetVis && ev.pushedTo && ev.pushedToElev !== undefined) {
-          animatingUnitIds.add(ev.targetId);
           const pushWorld = gridToWorld(ev.pushedTo, ev.pushedToElev, 0);
-          targetVis.playHitKnockback(pushWorld, (ev.fallDistance ?? 0) >= 2 ? 0.36 : 0.2, () => {
-            animatingUnitIds.delete(ev.targetId);
-            syncUnitVisuals();
-            syncFlagVisuals();
-          });
+          targetVis.playHitKnockback(
+            pushWorld,
+            (ev.fallDistance ?? 0) >= 2 ? 0.36 : 0.2,
+            beginUnitAnim(ev.targetId),
+          );
         }
       };
 
@@ -774,10 +821,7 @@ function bootstrap(): () => void {
       }
 
       if (attackerVis && !ev.isAbilityFollowup) {
-        animatingUnitIds.add(ev.attackerId);
-        attackerVis.playStrike(targetWorld, () => {
-          animatingUnitIds.delete(ev.attackerId);
-        });
+        attackerVis.playStrike(targetWorld, beginUnitAnim(ev.attackerId));
       }
 
       if (ev.isAbilityFollowup) {
@@ -1035,8 +1079,17 @@ function bootstrap(): () => void {
   sceneManager.start();
 
   return () => {
+    clearPendingTimers();
+    pendingAbilityImpacts.clear();
+    if (idleCheckRafId !== null) {
+      window.cancelAnimationFrame(idleCheckRafId);
+      idleCheckRafId = null;
+    }
+    unitAnimCounts.clear();
+    animatingUnitIds.clear();
     window.removeEventListener('keydown', handleHotkeys);
     manager.setWaitBeforeAutoEnd(null);
+    aiRunSeq += 1;
     aiController.cancel();
     unsubState();
     unsubAnim();

@@ -105,13 +105,22 @@ export class VFXManager {
     }
     return new Promise((resolve) => {
       let done = false;
+      let timerId: number | null = null;
       const finish = () => {
         if (done) return;
         done = true;
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        const idx = this.idleWaiters.indexOf(finish);
+        if (idx !== -1) {
+          this.idleWaiters.splice(idx, 1);
+        }
         resolve();
       };
       this.idleWaiters.push(finish);
-      window.setTimeout(finish, maxWaitMs);
+      timerId = window.setTimeout(finish, maxWaitMs);
     });
   }
 

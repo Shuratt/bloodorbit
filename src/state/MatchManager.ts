@@ -56,7 +56,7 @@ import type {
   TileData,
   UnitInstance,
 } from '../types/game';
-import type { MagCannonMode, TectonicMode } from '../rules';
+import type { TectonicMode } from '../rules';
 
 export type PlayerCommandMode = 'DEFAULT' | 'MOVE' | 'BLOCK' | 'ABILITY' | 'PASS' | 'SPRINT';
 
@@ -155,6 +155,14 @@ export type MatchAnimationEvent =
       scatteredToElev?: ElevationLevel;
     }
   | {
+      type: 'ARCANE_NODE_TRIGGERED';
+      unitId: string;
+      coord: GridCoord;
+      elev: ElevationLevel;
+      hpRestored: number;
+      cooldownReduced: number;
+    }
+  | {
       type: 'ROUND_SCORED';
       team: TeamId;
       scores: Record<TeamId, number>;
@@ -196,7 +204,6 @@ export class MatchManager implements AITurnDriver {
   private temporaryBarriers: TemporaryBarrier[] = [];
   private commandMode: PlayerCommandMode = 'DEFAULT';
   private tectonicMode: TectonicMode = 'RAISE';
-  private magCannonMode: MagCannonMode = 'LONG_PASS';
   private lastRoundWinner: TeamId | null = null;
   private autoEndTimer: number | null = null;
 
@@ -246,6 +253,7 @@ export class MatchManager implements AITurnDriver {
     this.unitTurnRuntime.clear();
     this.temporaryBarriers = [];
     this.commandMode = 'DEFAULT';
+    this.tectonicMode = 'RAISE';
     this.lastRoundWinner = null;
 
     this.state = {
@@ -323,15 +331,6 @@ export class MatchManager implements AITurnDriver {
 
   public setTectonicMode(mode: TectonicMode): void {
     this.tectonicMode = mode;
-    this.emitState();
-  }
-
-  public getMagCannonMode(): MagCannonMode {
-    return this.magCannonMode;
-  }
-
-  public setMagCannonMode(mode: MagCannonMode): void {
-    this.magCannonMode = mode;
     this.emitState();
   }
 
@@ -589,6 +588,8 @@ export class MatchManager implements AITurnDriver {
 
     this.clearAutoEndTimer();
     this.unitTurnRuntime.clear();
+    this.temporaryBarriers = [];
+    this.tectonicMode = 'RAISE';
     this.state.decoys = [];
     for (const unit of this.state.units) {
       unit.hasMoved = false;
@@ -1120,13 +1121,12 @@ export class MatchManager implements AITurnDriver {
       (options.targetCoord ? getUnitAt(this.state.units, options.targetCoord) : null);
     const preTargetPos = targetUnit ? { ...targetUnit.position } : null;
     const preTargetElev = targetUnit ? targetUnit.elevation : null;
-    const preUnitSnapshots = new Map(
-      this.state.units.map((u) => [
-        u.id,
-        { hp: u.stats.hp, kd: u.isKnockedDown, ko: u.koTimer > 0 },
-      ]),
-    );
-    const preCasterHp = caster.stats.hp;
+    const castTargetCoord =
+      options.targetCoord ?? preTargetPos ?? { ...caster.position };
+    const preCastTargetElev =
+      getTile(this.state.board, castTargetCoord)?.elevation ??
+      preTargetElev ??
+      caster.elevation;
 
     const effectiveTectonicMode = options.tectonicMode ?? this.tectonicMode;
     const res = executeAbility(
@@ -1137,7 +1137,6 @@ export class MatchManager implements AITurnDriver {
       {
         ...options,
         tectonicMode: effectiveTectonicMode,
-        magCannonMode: options.magCannonMode ?? this.magCannonMode,
         temporaryBarriers: this.temporaryBarriers,
         decoys: this.state.decoys,
         scores: this.state.scores,
@@ -1154,13 +1153,6 @@ export class MatchManager implements AITurnDriver {
       this.pushLog(msg);
     }
 
-    if (res.boardGeometryChanged) {
-      this.emitAnim({ type: 'BOARD_CHANGED' });
-    }
-
-    const castTargetCoord =
-      options.targetCoord ?? preTargetPos ?? { ...caster.position };
-    const castTargetTile = getTile(this.state.board, castTargetCoord);
     const primaryStruck = res.struckTargets[0];
     this.emitAnim({
       type: 'ABILITY_CAST',
@@ -1171,7 +1163,7 @@ export class MatchManager implements AITurnDriver {
       from: preCasterPos,
       fromElev: preCasterElev,
       to: castTargetCoord,
-      toElev: castTargetTile?.elevation ?? preTargetElev ?? caster.elevation,
+      toElev: preCastTargetElev,
       tectonicMode: effectiveTectonicMode,
       swappedTargetId: res.swappedTargetId,
       swappedTargetIsAlly: targetUnit ? targetUnit.team === caster.team : undefined,
@@ -1192,6 +1184,10 @@ export class MatchManager implements AITurnDriver {
           : undefined,
       pushedToElev: primaryStruck ? primaryStruck.postElev : undefined,
     });
+
+    if (res.boardGeometryChanged) {
+      this.emitAnim({ type: 'BOARD_CHANGED' });
+    }
 
     if (res.abilityId === 'mag_cannon_pass' && targetUnit && preTargetPos && preTargetElev !== null) {
       const enemyTeam = getEnemyTeam(caster.team);
@@ -1243,20 +1239,12 @@ export class MatchManager implements AITurnDriver {
       }
     }
 
-    const reflectedCasterDmg = Math.max(0, preCasterHp - caster.stats.hp);
+    const reflectedCasterDmg = res.reflectedDamage ?? 0;
     for (let i = 0; i < res.struckTargets.length; i++) {
       const struck = res.struckTargets[i]!;
       const moved =
         struck.postCoord.x !== struck.preCoord.x ||
         struck.postCoord.z !== struck.preCoord.z;
-      const targetAfter = getUnitById(this.state.units, struck.unitId);
-      const snap = preUnitSnapshots.get(struck.unitId);
-      const dmgDealt = snap && targetAfter ? Math.max(0, snap.hp - targetAfter.stats.hp) : 0;
-      const becameKd = Boolean(targetAfter && snap && !snap.kd && targetAfter.isKnockedDown);
-      const becameKo = Boolean(targetAfter && snap && !snap.ko && targetAfter.koTimer > 0);
-      const postTile = getTile(this.state.board, struck.postCoord);
-      const fallDistance = Math.max(0, struck.preElev - struck.postElev);
-      const plasmaDamage = postTile?.specialZone === 'PLASMA_HAZARD' ? 3 : 0;
 
       this.emitAnim({
         type: 'UNIT_STRUCK',
@@ -1269,12 +1257,13 @@ export class MatchManager implements AITurnDriver {
         targetElev: struck.preElev,
         pushedTo: moved ? struck.postCoord : undefined,
         pushedToElev: moved ? struck.postElev : undefined,
-        damageDealt: dmgDealt,
+        damageDealt: struck.damageDealt,
         reflectedDamage: i === 0 && reflectedCasterDmg > 0 ? reflectedCasterDmg : undefined,
-        knockedDown: becameKd,
-        triggeredKO: becameKo,
-        fallDistance,
-        plasmaDamage,
+        knockedDown: struck.knockedDown,
+        triggeredKO: struck.triggeredKO,
+        fallDistance: struck.fallDistance,
+        plasmaDamage: struck.plasmaDamage,
+        heavyChassisBlocked: struck.heavyChassisBlocked,
         isAbilityFollowup: true,
       });
     }
@@ -1386,6 +1375,14 @@ export class MatchManager implements AITurnDriver {
     for (const msg of endSummary.logMessages) {
       this.pushLog(msg);
     }
+    for (const arcaneEv of endSummary.arcaneNodeEvents) {
+      if (arcaneEv.hpRestored > 0 || arcaneEv.cooldownReduced > 0) {
+        this.emitAnim({
+          type: 'ARCANE_NODE_TRIGGERED',
+          ...arcaneEv,
+        });
+      }
+    }
 
     this.unitTurnRuntime.clear();
     const nextTeam = getEnemyTeam(finishingTeam);
@@ -1438,6 +1435,7 @@ export class MatchManager implements AITurnDriver {
     this.state.activeTeam = 'PLAYER';
     this.state.board = createArenaBoard();
     this.temporaryBarriers = [];
+    this.tectonicMode = 'RAISE';
     this.state.decoys = [];
     this.unitTurnRuntime.clear();
 
@@ -1476,6 +1474,7 @@ export class MatchManager implements AITurnDriver {
     this.unitTurnRuntime.clear();
     this.temporaryBarriers = [];
     this.commandMode = 'DEFAULT';
+    this.tectonicMode = 'RAISE';
     this.lastRoundWinner = null;
 
     this.state = {

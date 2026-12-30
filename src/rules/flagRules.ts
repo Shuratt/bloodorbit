@@ -1,9 +1,11 @@
-import { getTile, hasLineOfSight } from '../board';
+import { getTile } from '../board/mapGenerator';
+import { hasLineOfSight } from '../board/pathfinding';
 import type { FlagState, GridCoord, MirageDecoy, TeamId, TileData, UnitInstance } from '../types/game';
 import {
   type RngFn,
   areAdjacent,
   chebyshevDistance,
+  getDecoyAt,
   getEnemyTeam,
   getUnitAt,
   hasPassive,
@@ -399,6 +401,7 @@ function findScatterTile(
   board: TileData[][],
   center: GridCoord,
   rng: RngFn,
+  decoys: ReadonlyArray<MirageDecoy> = [],
 ): GridCoord {
   const candidates: GridCoord[] = [];
   for (let dz = -1; dz <= 1; dz++) {
@@ -406,7 +409,7 @@ function findScatterTile(
       if (dx === 0 && dz === 0) continue;
       const coord: GridCoord = { x: center.x + dx, z: center.z + dz };
       const tile = getTile(board, coord);
-      if (tile && !tile.hasPillar) {
+      if (tile && !tile.hasPillar && !getDecoyAt(decoys, coord)) {
         candidates.push(coord);
       }
     }
@@ -451,11 +454,14 @@ export function triggerMagCatcherOnDroppedFlags(
   for (const team of ['PLAYER', 'AI'] as const) {
     const flag = flags[team];
     if (flag.status !== 'DROPPED') continue;
+    const flagTile = getTile(board, flag.position);
+    if (!flagTile) continue;
 
     const candidates = units.filter(
       (u) =>
         isUnitActive(u) &&
         hasPassive(u, 'mag_catcher') &&
+        u.elevation === flagTile.elevation &&
         areAdjacent(u.position, flag.position) &&
         (u.team === flag.ownerTeam || !u.hasFlag),
     );
@@ -581,7 +587,7 @@ export function executeFlagPass(
   }
 
   // Lancio fallito -> Rimbalzo (scatter) su casella adiacente al ricevitore
-  const scatterCoord = findScatterTile(board, receiver.position, rng);
+  const scatterCoord = findScatterTile(board, receiver.position, rng, options.decoys ?? []);
   passer.hasFlag = false;
   enemyFlag.status = 'DROPPED';
   enemyFlag.carrierUnitId = null;

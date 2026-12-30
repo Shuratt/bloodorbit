@@ -1,5 +1,6 @@
-import { coordKey, getTile } from '../board';
-import type { PathStep } from '../board';
+import { getTile } from '../board/mapGenerator';
+import type { PathStep } from '../board/pathfinding';
+import { coordKey } from '../board/specialZoneLogic';
 import type { GridCoord, MirageDecoy, TeamId, TileData, UnitInstance } from '../types/game';
 import {
   type RngFn,

@@ -1,11 +1,9 @@
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
-  SPECIAL_ZONE_SPECS,
   coordKey,
   evaluateVerticalStep,
   findWarpTwin,
-  getFallImpactDamage,
   getGoalTiles,
   getJumpPadTargets,
   getReachableTiles,
@@ -29,17 +27,19 @@ import {
   getThreateningEnemies,
   getUnitAbilityId,
   getUnitAt,
+  hasClearStraightPath,
   hasPassive,
+  isBlockedByHeavyChassis,
+  isStraightLine,
   isUnitActive,
   isUnitOnField,
   previewBlock,
+  previewPush,
   sameCoord,
 } from '../rules';
 import type {
-  FlagState,
   GridCoord,
   MatchState,
-  MirageDecoy,
   TileData,
   UnitInstance,
 } from '../types/game';
@@ -108,43 +108,6 @@ interface MatchSituation {
   distToOwnDroppedFlag: Map<string, number>;
   distToPlayerCarrier: Map<string, number>;
   carrierDangerMultiplier: number;
-}
-
-interface PushAnalysis {
-  pushBlocked: boolean;
-  stepsCompleted: number;
-  finalCoord: GridCoord;
-  finalElevation: TileData['elevation'];
-  crushDamage: number;
-  fallDamage: number;
-  plasmaDamage: number;
-  causedFallKnockdown: boolean;
-}
-
-function isStraightLine(from: GridCoord, to: GridCoord): boolean {
-  const dx = to.x - from.x;
-  const dz = to.z - from.z;
-  return dx === 0 || dz === 0 || Math.abs(dx) === Math.abs(dz);
-}
-
-function hasClearStraightPath(
-  board: TileData[][],
-  units: ReadonlyArray<UnitInstance>,
-  from: GridCoord,
-  to: GridCoord,
-  decoys: ReadonlyArray<MirageDecoy> = [],
-): boolean {
-  const dx = Math.sign(to.x - from.x);
-  const dz = Math.sign(to.z - from.z);
-  const steps = chebyshevDistance(from, to);
-  for (let i = 1; i < steps; i++) {
-    const mid: GridCoord = { x: from.x + dx * i, z: from.z + dz * i };
-    const tile = getTile(board, mid);
-    if (!tile || tile.hasPillar) return false;
-    if (getUnitAt(units, mid)) return false;
-    if (getDecoyAt(decoys, mid)) return false;
-  }
-  return true;
 }
 
 function isValidDiagonalStep(
@@ -359,112 +322,6 @@ function assessMatchSituation(state: Readonly<MatchState>): MatchSituation {
   };
 }
 
-function getPushCandidates(current: GridCoord, dx: number, dz: number): GridCoord[] {
-  const primary: GridCoord = { x: current.x + dx, z: current.z + dz };
-  const candidates: GridCoord[] = [primary];
-
-  if (dx !== 0 && dz !== 0) {
-    candidates.push({ x: current.x + dx, z: current.z });
-    candidates.push({ x: current.x, z: current.z + dz });
-  } else if (dx !== 0) {
-    candidates.push({ x: current.x + dx, z: current.z - 1 });
-    candidates.push({ x: current.x + dx, z: current.z + 1 });
-  } else if (dz !== 0) {
-    candidates.push({ x: current.x - 1, z: current.z + dz });
-    candidates.push({ x: current.x + 1, z: current.z + dz });
-  }
-  return candidates;
-}
-
-/**
- * Simula la traiettoria esatta della spinta (1 casella per Block, 2 per Hydraulic Slam)
- * per individuare cadute da dislivelli >= 2 e impatti su PLASMA_HAZARD.
- */
-function simulatePushOutcome(
-  board: TileData[][],
-  units: ReadonlyArray<UnitInstance>,
-  sourceCoord: GridCoord,
-  defender: UnitInstance,
-  stepsCount: number,
-  attackerEffectiveFor: number,
-  decoys: ReadonlyArray<MirageDecoy> = [],
-  flags?: Record<'PLAYER' | 'AI', FlagState>,
-): PushAnalysis {
-  if (
-    hasPassive(defender, 'heavy_chassis') &&
-    attackerEffectiveFor < getEffectiveFor(defender, flags)
-  ) {
-    return {
-      pushBlocked: true,
-      stepsCompleted: 0,
-      finalCoord: { ...defender.position },
-      finalElevation: defender.elevation,
-      crushDamage: 0,
-      fallDamage: 0,
-      plasmaDamage: 0,
-      causedFallKnockdown: false,
-    };
-  }
-
-  const dx = Math.sign(defender.position.x - sourceCoord.x);
-  const dz = Math.sign(defender.position.z - sourceCoord.z);
-  let curPos = { ...defender.position };
-  let curElev = defender.elevation;
-  let stepsCompleted = 0;
-  let crushDamage = 0;
-  let fallDamage = 0;
-  let plasmaDamage = 0;
-  let causedFallKnockdown = false;
-
-  for (let i = 0; i < stepsCount; i++) {
-    const curTile = getTile(board, curPos);
-    if (!curTile) break;
-
-    const candidates = getPushCandidates(curPos, dx, dz);
-    let chosen: TileData | null = null;
-
-    for (const c of candidates) {
-      const tile = getTile(board, c);
-      if (!tile || tile.hasPillar) continue;
-      const occupant = getUnitAt(units, c);
-      if (occupant && occupant.id !== defender.id) continue;
-      if (getDecoyAt(decoys, c)) continue;
-      if (tile.elevation - curTile.elevation > 1) continue;
-      chosen = tile;
-      break;
-    }
-
-    if (!chosen) {
-      crushDamage += 1;
-      break;
-    }
-
-    curPos = { ...chosen.coord };
-    const dropLevels = curElev - chosen.elevation;
-    curElev = chosen.elevation;
-    stepsCompleted += 1;
-
-    if (dropLevels >= 2) {
-      fallDamage += getFallImpactDamage(dropLevels);
-      causedFallKnockdown = true;
-    }
-    if (chosen.specialZone === 'PLASMA_HAZARD') {
-      plasmaDamage += SPECIAL_ZONE_SPECS.PLASMA_HAZARD.directDamage ?? 3;
-    }
-  }
-
-  return {
-    pushBlocked: false,
-    stepsCompleted,
-    finalCoord: curPos,
-    finalElevation: curElev,
-    crushDamage,
-    fallDamage,
-    plasmaDamage,
-    causedFallKnockdown,
-  };
-}
-
 function createVirtualUnitSnapshot(
   units: ReadonlyArray<UnitInstance>,
   unit: UnitInstance,
@@ -541,15 +398,17 @@ function scoreTileSafety(
   // Pericolo di essere spinti da un nemico adiacente in un dirupo o Plasma
   for (const enemy of immediateMarkers) {
     const pushSteps = getUnitAbilityId(enemy) === 'hydraulic_slam' ? 2 : 1;
-    const pushTest = simulatePushOutcome(
+    const pushTest = previewPush(
       board,
       units,
       enemy.position,
       { ...unit, position: coord, elevation: elev },
-      pushSteps,
-      getEffectiveFor(enemy, sit.state.flags),
-      sit.state.decoys,
-      sit.state.flags,
+      {
+        stepsCount: pushSteps,
+        attackerEffectiveFor: getEffectiveFor(enemy, sit.state.flags),
+        decoys: sit.state.decoys,
+        flags: sit.state.flags,
+      },
     );
     if (pushTest.fallDamage > 0) score -= 18;
     if (pushTest.plasmaDamage > 0) score -= 16;
@@ -854,16 +713,12 @@ function scoreBlockAction(
 
   // Simulazione spinta (dislivello >= 2 o PLASMA_HAZARD)
   if (preview.pushChancePercent > 0 && !preview.heavyChassisBlocksPush) {
-    const push = simulatePushOutcome(
-      board,
-      virtualUnits,
-      attackerCoord,
-      enemy,
-      1,
-      preview.attackerEffectiveFor,
-      sit.state.decoys,
-      sit.state.flags,
-    );
+    const push = previewPush(board, virtualUnits, attackerCoord, enemy, {
+      stepsCount: 1,
+      attackerEffectiveFor: getEffectiveFor(virtualUnit, sit.state.flags),
+      decoys: sit.state.decoys,
+      flags: sit.state.flags,
+    });
     const pushProb = preview.pushChancePercent / 100;
     if (push.fallDamage > 0) {
       score += (42 + push.fallDamage * 9 + (enemy.hasFlag ? 90 : 0)) * pushProb;
@@ -1074,16 +929,12 @@ function evaluateClassAbilitiesAt(
           2,
           3 + Math.floor(casterEffectiveFor / 2) - Math.floor(getEffectiveArm(enemy) / 2),
         );
-        const push = simulatePushOutcome(
-          board,
-          virtualUnits,
-          casterCoord,
-          enemy,
-          2,
-          casterEffectiveFor + 2,
+        const push = previewPush(board, virtualUnits, casterCoord, enemy, {
+          stepsCount: 2,
+          attackerEffectiveFor: casterEffectiveFor + 2,
           decoys,
           flags,
-        );
+        });
 
         let score = slamDmg * 9 + 34; // Knockdown garantito
         if (hasPassive(enemy, 'reactive_plating')) {
@@ -1136,16 +987,12 @@ function evaluateClassAbilitiesAt(
           1,
           2 + Math.floor(casterEffectiveFor / 3) - Math.floor(getEffectiveArm(enemy) / 2),
         );
-        const push = simulatePushOutcome(
-          board,
-          virtualUnits,
-          casterCoord,
-          enemy,
-          1,
-          casterEffectiveFor,
+        const push = previewPush(board, virtualUnits, casterCoord, enemy, {
+          stepsCount: 1,
+          attackerEffectiveFor: casterEffectiveFor,
           decoys,
           flags,
-        );
+        });
 
         let enemyScore = stompDmg * 8 + 12;
         if (enemy.stats.hp <= stompDmg + push.fallDamage + push.plasmaDamage + push.crushDamage) {
@@ -1325,16 +1172,12 @@ function evaluateClassAbilitiesAt(
 
         const hgBonus = casterElev > enemy.elevation ? 1 : 0;
         const dmg = Math.max(2, 3 + hgBonus - Math.floor(getEffectiveArm(enemy) / 2));
-        const push = simulatePushOutcome(
-          board,
-          virtualUnits,
-          casterCoord,
-          enemy,
-          1,
-          casterEffectiveFor,
+        const push = previewPush(board, virtualUnits, casterCoord, enemy, {
+          stepsCount: 1,
+          attackerEffectiveFor: casterEffectiveFor,
           decoys,
           flags,
-        );
+        });
 
         let score = dmg * 9 + 22; // include valore del -2 MOV per 1 turno
         if (enemy.stats.hp <= dmg + push.fallDamage + push.plasmaDamage + push.crushDamage) {
@@ -1398,8 +1241,11 @@ function evaluateClassAbilitiesAt(
         if (!hasLineOfSight(board, casterCoord, enemy.position)) continue;
 
         if (
-          hasPassive(enemy, 'heavy_chassis') &&
-          getEffectiveFor(caster, flags) < getEffectiveFor(enemy, flags)
+          isBlockedByHeavyChassis(
+            enemy,
+            getEffectiveFor(caster, flags),
+            flags,
+          )
         ) {
           continue;
         }
@@ -1465,7 +1311,6 @@ function evaluateClassAbilitiesAt(
             options: {
               targetUnit: ally,
               targetCoord: { ...ally.position },
-              magCannonMode: 'LONG_PASS',
             },
             score: evalPass.score + 12,
             description: `Mag-Cannon Pass a ${ally.name}`,
@@ -1923,7 +1768,7 @@ function planStandingUnit(
         const afterActionHasFlag =
           actionStep.type === 'PASS' ||
           (actionStep.type === 'ABILITY' &&
-            act.options.magCannonMode === 'LONG_PASS')
+            getUnitAbilityId(unit) === 'mag_cannon_pass')
             ? false
             : unit.hasFlag;
 
@@ -2042,6 +1887,9 @@ export class AITurnController {
   private readonly stepDelayMs: number;
   private readonly waitForIdle?: () => Promise<void>;
   private cancelled = false;
+  private runToken = 0;
+  private delayTimerId: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private delayResolve: (() => void) | null = null;
 
   constructor(optionsOrDelay: number | AITurnControllerOptions = DEFAULT_AI_STEP_DELAY_MS) {
     if (typeof optionsOrDelay === 'number') {
@@ -2054,16 +1902,38 @@ export class AITurnController {
 
   public cancel(): void {
     this.cancelled = true;
+    this.runToken += 1;
+    this.clearPendingDelay();
+  }
+
+  private clearPendingDelay(): void {
+    if (this.delayTimerId !== null) {
+      globalThis.clearTimeout(this.delayTimerId);
+      this.delayTimerId = null;
+    }
+    const resolve = this.delayResolve;
+    this.delayResolve = null;
+    resolve?.();
+  }
+
+  private isRunAborted(token: number, driver: AITurnDriver): boolean {
+    return (
+      this.cancelled ||
+      this.runToken !== token ||
+      driver.getState().phase !== 'AI_TURN'
+    );
   }
 
   public async executeTurn(driver: AITurnDriver): Promise<void> {
+    this.clearPendingDelay();
     this.cancelled = false;
+    const token = ++this.runToken;
     if (driver.getState().phase !== 'AI_TURN') return;
 
     const activatedIds = new Set<string>();
 
     // Seleziona dinamicamente la prossima unità IA con l'impatto tattico più alto
-    while (!this.cancelled && driver.getState().phase === 'AI_TURN') {
+    while (!this.isRunAborted(token, driver)) {
       const state = driver.getState();
       const sit = assessMatchSituation(state);
 
@@ -2090,16 +1960,14 @@ export class AITurnController {
         continue;
       }
 
-      await this.activateSingleUnit(driver, chosenPlan.unitId, chosenPlan.firstStep);
+      await this.activateSingleUnit(driver, chosenPlan.unitId, chosenPlan.firstStep, token);
     }
 
-    if (this.cancelled) return;
-    if (driver.getState().phase === 'AI_TURN') {
-      driver.selectUnit(null);
-      await this.pauseBetweenActions();
-      if (!this.cancelled && driver.getState().phase === 'AI_TURN') {
-        driver.endActiveTurn();
-      }
+    if (this.isRunAborted(token, driver)) return;
+    driver.selectUnit(null);
+    await this.pauseBetweenActions(token, driver);
+    if (!this.isRunAborted(token, driver)) {
+      driver.endActiveTurn();
     }
   }
 
@@ -2107,22 +1975,23 @@ export class AITurnController {
     driver: AITurnDriver,
     unitId: string,
     initialStep: AtomicAIStep,
+    token: number,
   ): Promise<void> {
-    if (this.cancelled || driver.getState().phase !== 'AI_TURN') return;
+    if (this.isRunAborted(token, driver)) return;
 
     // Evidenzia chiaramente l'unità IA attiva prima che agisca
     driver.selectUnit(unitId);
-    await this.pauseBetweenActions();
-    if (this.cancelled || driver.getState().phase !== 'AI_TURN') return;
+    await this.pauseBetweenActions(token, driver);
+    if (this.isRunAborted(token, driver)) return;
 
     let stepToRun: AtomicAIStep | null = initialStep;
 
     // Fino a 4 step per attivazione (es. StandUp -> Move -> Sprint -> Move oppure Move -> Block/Ability)
     for (let stepIdx = 0; stepIdx < 4 && stepToRun; stepIdx++) {
       const ok = this.executeAtomicStep(driver, unitId, stepToRun);
-      await this.pauseBetweenActions();
+      await this.pauseBetweenActions(token, driver);
 
-      if (this.cancelled || driver.getState().phase !== 'AI_TURN') return;
+      if (this.isRunAborted(token, driver)) return;
       if (!ok) break;
 
       const updatedState = driver.getState();
@@ -2164,17 +2033,28 @@ export class AITurnController {
     }
   }
 
-  private async pauseBetweenActions(): Promise<void> {
+  private async pauseBetweenActions(token: number, driver: AITurnDriver): Promise<void> {
     if (this.waitForIdle) {
       await this.waitForIdle();
     }
-    if (this.cancelled || this.stepDelayMs <= 0) return;
-    await this.delay(this.stepDelayMs);
+    if (this.isRunAborted(token, driver) || this.stepDelayMs <= 0) return;
+    await this.delay(this.stepDelayMs, token);
   }
 
-  private delay(ms: number): Promise<void> {
+  private delay(ms: number, token: number): Promise<void> {
+    if (this.cancelled || this.runToken !== token) {
+      return Promise.resolve();
+    }
+    this.clearPendingDelay();
     return new Promise((resolve) => {
-      globalThis.setTimeout(resolve, ms);
+      this.delayResolve = resolve;
+      this.delayTimerId = globalThis.setTimeout(() => {
+        this.delayTimerId = null;
+        if (this.delayResolve === resolve) {
+          this.delayResolve = null;
+        }
+        resolve();
+      }, ms);
     });
   }
 }

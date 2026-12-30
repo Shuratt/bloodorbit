@@ -10,7 +10,8 @@ import {
   PILLAR_WORLD_HEIGHT,
   TILE_SIZE,
 } from './constants';
-import { getTile, getTileSurfaceY, gridToWorld, worldToGrid } from './mapGenerator';
+import { getTile, getTileSurfaceY } from './mapGenerator';
+import { gridToWorld, worldToGrid } from './worldCoords';
 import type { PathStep } from './pathfinding';
 import { coordKey, createSpecialZoneVisual, parseCoordKey } from './specialZones';
 

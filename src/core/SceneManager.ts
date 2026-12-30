@@ -74,6 +74,7 @@ export class SceneManager {
   private shakeDuration = 0;
   private shakeElapsed = 0;
   private readonly shakeOffset = new THREE.Vector3();
+  private contextLost = false;
   private disposed = false;
 
   constructor(options: SceneManagerOptions) {
@@ -244,6 +245,8 @@ export class SceneManager {
 
   private bindEvents(): void {
     this.controls.addEventListener('start', this.handleControlsStart);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
@@ -333,7 +336,7 @@ export class SceneManager {
   };
 
   private readonly handleResize = (): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
     const pixelRatio = Math.min(window.devicePixelRatio, 2);
@@ -344,6 +347,19 @@ export class SceneManager {
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(width, height);
     this.bloomPass.resolution.set(width, height);
+  };
+
+  private readonly handleContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.contextLost = true;
+    this.stop();
+  };
+
+  private readonly handleContextRestored = (): void => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.handleResize();
+    this.start();
   };
 
   /**
@@ -388,7 +404,7 @@ export class SceneManager {
   }
 
   public start(): void {
-    if (this.animationFrameId !== null || this.disposed) return;
+    if (this.animationFrameId !== null || this.disposed || this.contextLost) return;
     this.clock.start();
     const tick = () => {
       if (this.disposed) return;
@@ -591,6 +607,8 @@ export class SceneManager {
     this.stop();
 
     this.controls.removeEventListener('start', this.handleControlsStart);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);

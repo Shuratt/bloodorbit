@@ -19,20 +19,22 @@ export {
   getGoalTiles,
   getTile,
   getTileSurfaceY,
-  gridToWorld,
   isValidCoord,
-  worldToGrid,
 } from './mapGenerator';
+
+export { gridToWorld, worldToGrid } from './worldCoords';
 
 export {
   SPECIAL_ZONE_SPECS,
   coordKey,
-  createSpecialZoneVisual,
   findWarpTwin,
   getJumpPadTargets,
   parseCoordKey,
-} from './specialZones';
-export type { SpecialZoneSpec, SpecialZoneVisual } from './specialZones';
+} from './specialZoneLogic';
+export type { SpecialZoneSpec } from './specialZoneLogic';
+
+export { createSpecialZoneVisual } from './specialZones';
+export type { SpecialZoneVisual } from './specialZones';
 
 export {
   evaluateVerticalStep,

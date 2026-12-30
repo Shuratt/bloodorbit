@@ -15,7 +15,7 @@ import {
   coordKey,
   findWarpTwin,
   getJumpPadTargets,
-} from './specialZones';
+} from './specialZoneLogic';
 
 export type PathStepKind =
   | 'NORMAL'

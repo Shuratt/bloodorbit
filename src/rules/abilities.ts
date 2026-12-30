@@ -1,12 +1,9 @@
-import {
-  SPECIAL_ZONE_SPECS,
-  coordKey,
-  findPath,
-  getTile,
-  hasLineOfSight,
-} from '../board';
-import type { PathStep } from '../board';
-import { getUnitActiveAbility } from '../entities';
+import { getFallImpactDamage } from '../board/constants';
+import { getTile } from '../board/mapGenerator';
+import { findPath, hasLineOfSight } from '../board/pathfinding';
+import type { PathStep } from '../board/pathfinding';
+import { SPECIAL_ZONE_SPECS, coordKey } from '../board/specialZoneLogic';
+import { getUnitActiveAbility } from '../entities/rosterPool';
 import type {
   ElevationLevel,
   FlagState,
@@ -18,8 +15,10 @@ import type {
 } from '../types/game';
 import {
   type KoRecoveryEvent,
+  type PushResult,
   applyDamageToUnit,
   applyKnockdown,
+  isBlockedByHeavyChassis,
   pushUnit,
   standUpUnit,
   tickTeamKoRecovery,
@@ -41,7 +40,9 @@ import {
   getEffectiveArm,
   getEffectiveFor,
   getUnitAt,
+  hasClearStraightPath,
   hasPassive,
+  isStraightLine,
   isUnitActive,
   isUnitOnField,
   sameCoord,
@@ -51,7 +52,23 @@ import {
 import { type DodgeCheckResult, resolveDodgeCheck } from './tackleZones';
 
 export type TectonicMode = 'RAISE' | 'LOWER' | 'BARRIER';
-export type MagCannonMode = 'LONG_PASS' | 'POSITION_SWAP';
+
+let mirageDecoySeq = 0;
+
+function extractPushMetrics(pushRes: PushResult | null): {
+  fallDistance: number;
+  plasmaDamage: number;
+  heavyChassisBlocked: boolean;
+} {
+  if (!pushRes) {
+    return { fallDistance: 0, plasmaDamage: 0, heavyChassisBlocked: false };
+  }
+  return {
+    fallDistance: pushRes.steps.reduce((acc, s) => Math.max(acc, s.fallDistance), 0),
+    plasmaDamage: pushRes.steps.reduce((acc, s) => acc + s.plasmaDamage, 0),
+    heavyChassisBlocked: pushRes.blockedByHeavyChassis,
+  };
+}
 
 export interface MoveExecutionOptions {
   scores?: Record<TeamId, number>;
@@ -90,6 +107,12 @@ export interface AbilityStruckTarget {
   preElev: ElevationLevel;
   postCoord: GridCoord;
   postElev: ElevationLevel;
+  damageDealt: number;
+  knockedDown: boolean;
+  triggeredKO: boolean;
+  fallDistance: number;
+  plasmaDamage: number;
+  heavyChassisBlocked: boolean;
 }
 
 export interface AbilityExecutionOptions {
@@ -97,7 +120,6 @@ export interface AbilityExecutionOptions {
   targetCoord?: GridCoord | null;
   landingCoord?: GridCoord | null;
   tectonicMode?: TectonicMode;
-  magCannonMode?: MagCannonMode;
   temporaryBarriers?: TemporaryBarrier[];
   decoys?: MirageDecoy[];
   scores?: Record<TeamId, number>;
@@ -113,6 +135,7 @@ export interface AbilityExecutionResult {
   affectedCoords: GridCoord[];
   struckTargets: AbilityStruckTarget[];
   swappedTargetId?: string;
+  reflectedDamage?: number;
   scoredPointByTeam: TeamId | null;
   logMessages: string[];
 }
@@ -124,8 +147,17 @@ export interface TurnStartSummary {
   logMessages: string[];
 }
 
+export interface ArcaneNodeTriggerEvent {
+  unitId: string;
+  coord: GridCoord;
+  elev: ElevationLevel;
+  hpRestored: number;
+  cooldownReduced: number;
+}
+
 export interface TurnEndSummary {
   arcaneHealedUnitIds: string[];
+  arcaneNodeEvents: ArcaneNodeTriggerEvent[];
   logMessages: string[];
 }
 
@@ -382,33 +414,6 @@ export function executeUnitMove(
   };
 }
 
-function isStraightLine(from: GridCoord, to: GridCoord): boolean {
-  const dx = to.x - from.x;
-  const dz = to.z - from.z;
-  return dx === 0 || dz === 0 || Math.abs(dx) === Math.abs(dz);
-}
-
-function hasClearStraightPath(
-  board: TileData[][],
-  units: ReadonlyArray<UnitInstance>,
-  from: GridCoord,
-  to: GridCoord,
-  decoys: ReadonlyArray<MirageDecoy> = [],
-): boolean {
-  const dx = Math.sign(to.x - from.x);
-  const dz = Math.sign(to.z - from.z);
-  const steps = chebyshevDistance(from, to);
-
-  for (let i = 1; i < steps; i++) {
-    const mid: GridCoord = { x: from.x + dx * i, z: from.z + dz * i };
-    const tile = getTile(board, mid);
-    if (!tile || tile.hasPillar) return false;
-    if (getUnitAt(units, mid)) return false;
-    if (getDecoyAt(decoys, mid)) return false;
-  }
-  return true;
-}
-
 function findBestDiveLandingTile(
   board: TileData[][],
   units: ReadonlyArray<UnitInstance>,
@@ -659,9 +664,13 @@ export function executeAbility(
       if (!areAdjacent(caster.position, targetUnit.position)) {
         return fail('Hydraulic Slam richiede un bersaglio adiacente.');
       }
+      if (Math.abs(caster.elevation - targetUnit.elevation) > 1) {
+        return fail('Dislivello eccessivo per Hydraulic Slam (max 1 livello).');
+      }
 
       const preTargetCoord = { ...targetUnit.position };
       const preTargetElev = targetUnit.elevation;
+      const wasKnockedDown = targetUnit.isKnockedDown;
 
       caster.hasActed = true;
       caster.cooldowns[ability.id] = ability.cooldown;
@@ -673,6 +682,7 @@ export function executeAbility(
       const dmgRes = applyDamageToUnit(targetUnit, slamDmg, flags, 'Hydraulic Slam');
       logs.push(...dmgRes.logMessages);
 
+      let reflectedDamage = 0;
       if (hasPassive(targetUnit, 'reactive_plating') && isUnitOnField(caster)) {
         const reflectRes = applyDamageToUnit(
           caster,
@@ -680,11 +690,13 @@ export function executeAbility(
           flags,
           `Reactive Plating di ${targetUnit.name}`,
         );
+        reflectedDamage = reflectRes.damageDealt;
         logs.push(...reflectRes.logMessages);
       }
 
+      let pushRes: PushResult | null = null;
       if (isUnitOnField(targetUnit)) {
-        const pushRes = pushUnit(board, units, flags, targetUnit, caster.position, {
+        pushRes = pushUnit(board, units, flags, targetUnit, caster.position, {
           stepsCount: 2,
           attackerEffectiveFor: getEffectiveFor(caster, flags) + 2,
           decoys,
@@ -701,6 +713,7 @@ export function executeAbility(
         }
       }
 
+      const pushMetrics = extractPushMetrics(pushRes);
       const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
       logs.push(...magRes.logMessages);
 
@@ -717,8 +730,15 @@ export function executeAbility(
             preElev: preTargetElev,
             postCoord: { ...targetUnit.position },
             postElev: targetUnit.elevation,
+            damageDealt: dmgRes.damageDealt + (pushRes?.totalHazardDamage ?? 0),
+            knockedDown: !wasKnockedDown && targetUnit.isKnockedDown,
+            triggeredKO: dmgRes.triggeredKO || Boolean(pushRes?.triggeredKO),
+            fallDistance: pushMetrics.fallDistance,
+            plasmaDamage: pushMetrics.plasmaDamage,
+            heavyChassisBlocked: pushMetrics.heavyChassisBlocked,
           },
         ],
+        reflectedDamage: reflectedDamage > 0 ? reflectedDamage : undefined,
         scoredPointByTeam: magRes.scoredPointByTeam,
         logMessages: logs,
       };
@@ -748,6 +768,7 @@ export function executeAbility(
       for (const enemy of enemies) {
         const preCoord = { ...enemy.position };
         const preElev = enemy.elevation;
+        const wasKnockedDown = enemy.isKnockedDown;
         const stompDmg = Math.max(
           1,
           2 + Math.floor(casterEffectiveFor / 3) - Math.floor(getEffectiveArm(enemy) / 2),
@@ -756,8 +777,9 @@ export function executeAbility(
         const dmgRes = applyDamageToUnit(enemy, stompDmg, flags, 'Seismic Stomp');
         logs.push(...dmgRes.logMessages);
 
+        let pushRes: PushResult | null = null;
         if (isUnitOnField(enemy)) {
-          const pushRes = pushUnit(board, units, flags, enemy, caster.position, {
+          pushRes = pushUnit(board, units, flags, enemy, caster.position, {
             stepsCount: 1,
             attackerEffectiveFor: casterEffectiveFor,
             decoys,
@@ -773,6 +795,7 @@ export function executeAbility(
           }
         }
 
+        const pushMetrics = extractPushMetrics(pushRes);
         affectedCoords.push({ ...enemy.position });
         struckTargets.push({
           unitId: enemy.id,
@@ -780,6 +803,12 @@ export function executeAbility(
           preElev,
           postCoord: { ...enemy.position },
           postElev: enemy.elevation,
+          damageDealt: dmgRes.damageDealt + (pushRes?.totalHazardDamage ?? 0),
+          knockedDown: !wasKnockedDown && enemy.isKnockedDown,
+          triggeredKO: dmgRes.triggeredKO || Boolean(pushRes?.triggeredKO),
+          fallDistance: pushMetrics.fallDistance,
+          plasmaDamage: pushMetrics.plasmaDamage,
+          heavyChassisBlocked: pushMetrics.heavyChassisBlocked,
         });
       }
 
@@ -868,7 +897,7 @@ export function executeAbility(
       caster.ignoreTackleZones = true;
 
       options.decoys?.push({
-        id: `decoy-${caster.id}-${Date.now()}`,
+        id: `decoy-${caster.id}-${++mirageDecoySeq}`,
         ownerTeam: caster.team,
         ownerUnitId: caster.id,
         coord: { ...caster.position },
@@ -989,8 +1018,11 @@ export function executeAbility(
       caster.cooldowns[ability.id] = ability.cooldown;
 
       if (
-        hasPassive(targetUnit, 'heavy_chassis') &&
-        getEffectiveFor(caster, flags) < getEffectiveFor(targetUnit, flags)
+        isBlockedByHeavyChassis(
+          targetUnit,
+          getEffectiveFor(caster, flags),
+          flags,
+        )
       ) {
         logs.push(
           `${targetUnit.name} ancora i piedi con Heavy Chassis e resiste a Gravity Grapple!`,
@@ -1001,7 +1033,21 @@ export function executeAbility(
           abilityName: ability.name,
           boardGeometryChanged: false,
           affectedCoords: [{ ...targetUnit.position }],
-          struckTargets: [],
+          struckTargets: [
+            {
+              unitId: targetUnit.id,
+              preCoord: preTargetCoord,
+              preElev: preTargetElev,
+              postCoord: { ...targetUnit.position },
+              postElev: targetUnit.elevation,
+              damageDealt: 0,
+              knockedDown: false,
+              triggeredKO: false,
+              fallDistance: 0,
+              plasmaDamage: 0,
+              heavyChassisBlocked: true,
+            },
+          ],
           scoredPointByTeam: null,
           logMessages: logs,
         };
@@ -1015,9 +1061,15 @@ export function executeAbility(
         `${caster.name} aggancia ${targetUnit.name} con Gravity Grapple e lo trascina in (${pullDest.x}, ${pullDest.z})!`,
       );
 
-      if (prevElev - targetUnit.elevation >= 2) {
-        const fallDmg = prevElev - targetUnit.elevation === 2 ? 2 : 4;
+      const dropLevels = prevElev - targetUnit.elevation;
+      let totalDmg = 0;
+      let triggeredKO = false;
+      let plasmaDamage = 0;
+      if (dropLevels >= 2) {
+        const fallDmg = getFallImpactDamage(dropLevels);
         const fallRes = applyDamageToUnit(targetUnit, fallDmg, flags, 'trascinamento da dislivello');
+        totalDmg += fallRes.damageDealt;
+        if (fallRes.triggeredKO) triggeredKO = true;
         logs.push(...fallRes.logMessages);
       }
 
@@ -1028,6 +1080,9 @@ export function executeAbility(
           flags,
           'Plasma Hazard',
         );
+        totalDmg += plasmaRes.damageDealt;
+        plasmaDamage = plasmaRes.damageDealt;
+        if (plasmaRes.triggeredKO) triggeredKO = true;
         logs.push(...plasmaRes.logMessages);
       }
 
@@ -1059,6 +1114,12 @@ export function executeAbility(
             preElev: preTargetElev,
             postCoord: { ...targetUnit.position },
             postElev: targetUnit.elevation,
+            damageDealt: totalDmg,
+            knockedDown: false,
+            triggeredKO,
+            fallDistance: dropLevels >= 2 ? dropLevels : 0,
+            plasmaDamage,
+            heavyChassisBlocked: false,
           },
         ],
         scoredPointByTeam,
@@ -1089,6 +1150,7 @@ export function executeAbility(
       const startElev = caster.elevation;
       const preTargetCoord = { ...targetUnit.position };
       const preTargetElev = targetUnit.elevation;
+      const wasKnockedDown = targetUnit.isKnockedDown;
 
       caster.hasActed = true;
       caster.cooldowns[ability.id] = ability.cooldown;
@@ -1113,6 +1175,7 @@ export function executeAbility(
       const dmgRes = applyDamageToUnit(targetUnit, dmg, flags, 'Sky-Dive Tackle');
       logs.push(...dmgRes.logMessages);
 
+      let reflectedDamage = 0;
       if (hasPassive(targetUnit, 'reactive_plating') && isUnitOnField(caster)) {
         const reflectRes = applyDamageToUnit(
           caster,
@@ -1120,6 +1183,7 @@ export function executeAbility(
           flags,
           `Reactive Plating di ${targetUnit.name}`,
         );
+        reflectedDamage = reflectRes.damageDealt;
         logs.push(...reflectRes.logMessages);
       }
 
@@ -1168,8 +1232,15 @@ export function executeAbility(
             preElev: preTargetElev,
             postCoord: { ...targetUnit.position },
             postElev: targetUnit.elevation,
+            damageDealt: dmgRes.damageDealt,
+            knockedDown: !wasKnockedDown && targetUnit.isKnockedDown,
+            triggeredKO: dmgRes.triggeredKO,
+            fallDistance: 0,
+            plasmaDamage: 0,
+            heavyChassisBlocked: false,
           },
         ],
+        reflectedDamage: reflectedDamage > 0 ? reflectedDamage : undefined,
         scoredPointByTeam,
         logMessages: logs,
       };
@@ -1195,6 +1266,7 @@ export function executeAbility(
 
       const preTargetCoord = { ...targetUnit.position };
       const preTargetElev = targetUnit.elevation;
+      const wasKnockedDown = targetUnit.isKnockedDown;
 
       caster.hasActed = true;
       caster.cooldowns[ability.id] = ability.cooldown;
@@ -1210,11 +1282,12 @@ export function executeAbility(
       logs.push(...dmgRes.logMessages);
 
       let scoredPointByTeam: TeamId | null = null;
+      let pushRes: PushResult | null = null;
       if (isUnitOnField(targetUnit)) {
         targetUnit.movPenalty = Math.max(targetUnit.movPenalty ?? 0, 2);
         logs.push(`${targetUnit.name} subisce -2 MOV per 1 turno.`);
 
-        const pushRes = pushUnit(board, units, flags, targetUnit, caster.position, {
+        pushRes = pushUnit(board, units, flags, targetUnit, caster.position, {
           stepsCount: 1,
           attackerEffectiveFor: getEffectiveFor(caster, flags),
           decoys,
@@ -1230,6 +1303,7 @@ export function executeAbility(
         }
       }
 
+      const pushMetrics = extractPushMetrics(pushRes);
       const magRes = triggerMagCatcherOnDroppedFlags(board, units, flags, options.scores);
       logs.push(...magRes.logMessages);
       if (magRes.scoredPointByTeam && !scoredPointByTeam) {
@@ -1249,6 +1323,12 @@ export function executeAbility(
             preElev: preTargetElev,
             postCoord: { ...targetUnit.position },
             postElev: targetUnit.elevation,
+            damageDealt: dmgRes.damageDealt + (pushRes?.totalHazardDamage ?? 0),
+            knockedDown: !wasKnockedDown && targetUnit.isKnockedDown,
+            triggeredKO: dmgRes.triggeredKO || Boolean(pushRes?.triggeredKO),
+            fallDistance: pushMetrics.fallDistance,
+            plasmaDamage: pushMetrics.plasmaDamage,
+            heavyChassisBlocked: pushMetrics.heavyChassisBlocked,
           },
         ],
         scoredPointByTeam,
@@ -1493,6 +1573,7 @@ export function tickTeamTurnEnd(
 ): TurnEndSummary {
   const logs: string[] = [];
   const arcaneHealedUnitIds: string[] = [];
+  const arcaneNodeEvents: ArcaneNodeTriggerEvent[] = [];
   const healSpec = SPECIAL_ZONE_SPECS.ARCANE_NODE.healHp ?? 2;
   const cdRed = SPECIAL_ZONE_SPECS.ARCANE_NODE.cooldownReduction ?? 1;
 
@@ -1507,20 +1588,32 @@ export function tickTeamTurnEnd(
 
     const prevHp = unit.stats.hp;
     unit.stats.hp = Math.min(unit.stats.maxHp, unit.stats.hp + healSpec);
+    const hpRestored = unit.stats.hp - prevHp;
+    let maxCdReduced = 0;
     for (const key of Object.keys(unit.cooldowns)) {
       const cd = unit.cooldowns[key] ?? 0;
       if (cd > 0) {
-        unit.cooldowns[key] = Math.max(0, cd - cdRed);
+        const nextCd = Math.max(0, cd - cdRed);
+        maxCdReduced = Math.max(maxCdReduced, cd - nextCd);
+        unit.cooldowns[key] = nextCd;
       }
     }
     arcaneHealedUnitIds.push(unit.id);
+    arcaneNodeEvents.push({
+      unitId: unit.id,
+      coord: { ...unit.position },
+      elev: unit.elevation,
+      hpRestored,
+      cooldownReduced: maxCdReduced,
+    });
     logs.push(
-      `${unit.name} sfrutta Arcane Nano-Node (+${unit.stats.hp - prevHp} HP, -${cdRed} CD).`,
+      `${unit.name} sfrutta Arcane Nano-Node (+${hpRestored} HP, -${cdRed} CD).`,
     );
   }
 
   return {
     arcaneHealedUnitIds,
+    arcaneNodeEvents,
     logMessages: logs,
   };
 }

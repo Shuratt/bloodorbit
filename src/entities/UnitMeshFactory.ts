@@ -18,7 +18,10 @@ export interface UnitVisualOptions {
   showTacticalDecorations?: boolean;
 }
 
+type TweenChannel = 'pose' | 'move';
+
 interface ActiveTween {
+  channel: TweenChannel;
   elapsed: number;
   duration: number;
   onUpdate: (t: number) => void;
@@ -428,12 +431,44 @@ export function createUnitMesh(
 
   let runBlend = 0;
   let runCyclePhase = 0;
-  let actionPoseActive = false;
 
   const activeTweens: ActiveTween[] = [];
   const moveQueue: MoveSegment[] = [];
   let currentMoveSegment: { segment: MoveSegment; elapsed: number } | null = null;
   let moveCompleteCallback: (() => void) | undefined;
+
+  const hasTweenOnChannel = (channel: TweenChannel): boolean =>
+    activeTweens.some((tw) => tw.channel === channel);
+
+  const cancelChannelTweens = (channel: TweenChannel): void => {
+    const cancelled: ActiveTween[] = [];
+    for (let i = activeTweens.length - 1; i >= 0; i--) {
+      if (activeTweens[i]!.channel === channel) {
+        cancelled.push(activeTweens.splice(i, 1)[0]!);
+      }
+    }
+    for (const tw of cancelled) {
+      tw.onComplete?.();
+    }
+  };
+
+  const cancelMoveQueue = (): void => {
+    moveQueue.length = 0;
+    if (currentMoveSegment) {
+      currentMoveSegment = null;
+      rig.scale.setScalar(1);
+    }
+    const cb = moveCompleteCallback;
+    moveCompleteCallback = undefined;
+    cb?.();
+  };
+
+  const resetCastGlow = (): void => {
+    skeleton.teamNeonMat.emissiveIntensity = 2.15;
+    skeleton.accentMat.emissiveIntensity = 1.75;
+    skeleton.visorMat.emissiveIntensity = 2.75;
+    skeleton.bladeMat.emissiveIntensity = 2.6;
+  };
 
   const base = skeleton.basePose;
 
@@ -530,11 +565,13 @@ export function createUnitMesh(
   root.visible = !isKO;
 
   const pushTween = (
+    channel: TweenChannel,
     duration: number,
     onUpdate: (t: number) => void,
     onComplete?: () => void,
   ): void => {
     activeTweens.push({
+      channel,
       elapsed: 0,
       duration: Math.max(duration, 0.01),
       onUpdate,
@@ -561,6 +598,7 @@ export function createUnitMesh(
       if (isKnockedDown === down && !immediate) return;
       isKnockedDown = down;
       syncReadyIndicator();
+      cancelChannelTweens('pose');
       if (immediate) {
         applyImmediateKnockdownPose(down);
         return;
@@ -585,8 +623,8 @@ export function createUnitMesh(
       const endLLegZ = down ? -0.18 : 0;
       const endRLegZ = down ? 0.18 : 0;
 
-      actionPoseActive = true;
       pushTween(
+        'pose',
         0.28,
         (rawT) => {
           const t = 1 - Math.pow(1 - rawT, 3);
@@ -600,8 +638,7 @@ export function createUnitMesh(
           skeleton.rightLeg.rotation.z = THREE.MathUtils.lerp(startRLegZ, endRLegZ, t);
         },
         () => {
-          actionPoseActive = false;
-          if (!down) resetLimbsToBasePose();
+          if (!down && !hasTweenOnChannel('move')) resetLimbsToBasePose();
         },
       );
     },
@@ -623,8 +660,8 @@ export function createUnitMesh(
       syncReadyIndicator();
     },
     playMovePath: (origin, originElevation, steps, onComplete) => {
-      moveQueue.length = 0;
-      currentMoveSegment = null;
+      cancelMoveQueue();
+      cancelChannelTweens('move');
       moveCompleteCallback = onComplete;
 
       if (steps.length === 0) {
@@ -661,10 +698,13 @@ export function createUnitMesh(
       }
     },
     playLeapTo: (fromWorld, toWorld, arcHeight = 1.05, duration = 0.34, onComplete) => {
+      cancelMoveQueue();
+      cancelChannelTweens('move');
+      cancelChannelTweens('pose');
       root.position.copy(fromWorld);
       setFacingDirection(toWorld.x - fromWorld.x, toWorld.z - fromWorld.z);
-      actionPoseActive = true;
       pushTween(
+        'move',
         duration,
         (t) => {
           const arc = Math.sin(t * Math.PI);
@@ -681,13 +721,13 @@ export function createUnitMesh(
           skeleton.rightKnee.rotation.x = base.rightKneeRotX + arc * 0.4;
         },
         () => {
-          actionPoseActive = false;
-          if (!isKnockedDown) resetLimbsToBasePose();
+          if (!isKnockedDown && !hasTweenOnChannel('pose')) resetLimbsToBasePose();
           onComplete?.();
         },
       );
     },
     playStrike: (targetWorldPos, onComplete) => {
+      cancelChannelTweens('pose');
       const originPos = root.position.clone();
       const dx = targetWorldPos.x - originPos.x;
       const dz = targetWorldPos.z - originPos.z;
@@ -698,8 +738,8 @@ export function createUnitMesh(
         dir.normalize().multiplyScalar(0.32);
       }
 
-      actionPoseActive = true;
       pushTween(
+        'pose',
         0.3,
         (t) => {
           let punch = 0;
@@ -727,36 +767,39 @@ export function createUnitMesh(
           skeleton.rightLeg.rotation.x = base.rightLegRotX + punch * 0.28;
         },
         () => {
-          actionPoseActive = false;
           skeleton.pelvis.position.set(0, base.pelvisY, 0);
-          if (!isKnockedDown) resetLimbsToBasePose();
+          if (!isKnockedDown && !hasTweenOnChannel('move')) resetLimbsToBasePose();
           onComplete?.();
         },
       );
     },
     playHitKnockback: (toWorldPos, fallArc = 0.22, onComplete) => {
+      cancelMoveQueue();
+      cancelChannelTweens('move');
       const fromPos = root.position.clone();
-      actionPoseActive = true;
       pushTween(
+        'move',
         0.3,
         (rawT) => {
           const eased = 1 - Math.pow(1 - rawT, 2);
           const arc = Math.sin(rawT * Math.PI);
           root.position.lerpVectors(fromPos, toWorldPos, eased);
           root.position.y += arc * fallArc;
-          skeleton.torso.rotation.x = base.torsoRotX - arc * 0.35;
-          skeleton.torso.rotation.z = Math.sin(rawT * Math.PI * 3) * 0.14;
-          skeleton.leftArm.rotation.z = base.leftArmRotZ - arc * 0.6;
-          skeleton.rightArm.rotation.z = base.rightArmRotZ + arc * 0.6;
+          if (!hasTweenOnChannel('pose')) {
+            skeleton.torso.rotation.x = base.torsoRotX - arc * 0.35;
+            skeleton.torso.rotation.z = Math.sin(rawT * Math.PI * 3) * 0.14;
+            skeleton.leftArm.rotation.z = base.leftArmRotZ - arc * 0.6;
+            skeleton.rightArm.rotation.z = base.rightArmRotZ + arc * 0.6;
+          }
         },
         () => {
-          actionPoseActive = false;
-          if (!isKnockedDown) resetLimbsToBasePose();
+          if (!isKnockedDown && !hasTweenOnChannel('pose')) resetLimbsToBasePose();
           onComplete?.();
         },
       );
     },
     playAbilityCast: (targetWorldPos, onComplete) => {
+      cancelChannelTweens('pose');
       if (targetWorldPos) {
         const dx = targetWorldPos.x - root.position.x;
         const dz = targetWorldPos.z - root.position.z;
@@ -764,8 +807,8 @@ export function createUnitMesh(
           setFacingDirection(dx, dz);
         }
       }
-      actionPoseActive = true;
       pushTween(
+        'pose',
         0.44,
         (t) => {
           const flare = Math.sin(t * Math.PI);
@@ -784,12 +827,8 @@ export function createUnitMesh(
           skeleton.bladeMat.emissiveIntensity = 2.6 + flare * 1.9;
         },
         () => {
-          actionPoseActive = false;
-          skeleton.teamNeonMat.emissiveIntensity = 2.15;
-          skeleton.accentMat.emissiveIntensity = 1.75;
-          skeleton.visorMat.emissiveIntensity = 2.75;
-          skeleton.bladeMat.emissiveIntensity = 2.6;
-          if (!isKnockedDown) resetLimbsToBasePose();
+          resetCastGlow();
+          if (!isKnockedDown && !hasTweenOnChannel('move')) resetLimbsToBasePose();
           onComplete?.();
         },
       );
@@ -857,7 +896,7 @@ export function createUnitMesh(
         runCyclePhase += deltaSeconds * 15;
       }
 
-      if (!isKnockedDown && !actionPoseActive) {
+      if (!isKnockedDown && !hasTweenOnChannel('pose') && !hasTweenOnChannel('move')) {
         const breathSpeed = isExhausted ? 1.6 : 2.85;
         const breathAmp = isExhausted ? 0.01 : 0.022;
         const breath = Math.sin(elapsedSeconds * breathSpeed);
@@ -933,6 +972,10 @@ export function createUnitMesh(
       }
     },
     dispose: () => {
+      activeTweens.length = 0;
+      moveQueue.length = 0;
+      currentMoveSegment = null;
+      moveCompleteCallback = undefined;
       for (const g of geoms) g.dispose();
       for (const m of mats) m.dispose();
     },
